@@ -9,6 +9,7 @@ import type {
   PeriodKey,
   PlaidCompleteResponse,
   PlaidLinkTokenResponse,
+  RecoverSwipeResponse,
   ReviewQueueResponse,
   SummaryResponse,
   SwipeDirection,
@@ -157,6 +158,11 @@ export const api = {
         direction,
         presented_alternative_id: presented_alternative_id ?? null,
       }),
+    }),
+
+  recoverLastSwipe: () =>
+    request<RecoverSwipeResponse>('/api/transactions/swipe/recover', {
+      method: 'POST',
     }),
 
   updateTransaction: (

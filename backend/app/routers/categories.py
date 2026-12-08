@@ -119,4 +119,5 @@ def delete_category(category_id: str):
             "UPDATE transactions SET category_id = ? WHERE category_id = ?",
             (fallback["id"], category_id),
         )
+        conn.execute("DELETE FROM merchant_rules WHERE category_id = ?", (category_id,))
         conn.execute("DELETE FROM categories WHERE id = ?", (category_id,))

@@ -7,11 +7,14 @@ import {
   CheckCircle2,
   CreditCard,
   Landmark,
+  Layers,
   Plus,
+  RotateCcw,
 } from 'lucide-react';
 import { api, formatCurrency, formatShortDate } from '../api/client';
 import type {
   Institution,
+  RecoverSwipeResponse,
   ReviewCard,
   SwipeDirection,
   SwipeResponse,
@@ -21,6 +24,7 @@ interface ReviewPageProps {
   institutions: Institution[];
   refreshKey: number;
   onSwiped: (res: SwipeResponse) => void;
+  onRecovered: (res: RecoverSwipeResponse) => void;
   onOpenLinkModal: () => void;
 }
 
@@ -37,11 +41,14 @@ export function ReviewPage({
   institutions,
   refreshKey,
   onSwiped,
+  onRecovered,
   onOpenLinkModal,
 }: ReviewPageProps) {
   const [maxConfidence, setMaxConfidence] = useState<number>(99);
   const [cards, setCards] = useState<ReviewCard[]>([]);
   const [totalUnverified, setTotalUnverified] = useState(0);
+  const [canRecover, setCanRecover] = useState(false);
+  const [recoverableCount, setRecoverableCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
 
@@ -56,6 +63,8 @@ export function ReviewPage({
       const res = await api.getReviewQueue(maxConfidence, 40);
       setCards(res.items);
       setTotalUnverified(res.total_unverified);
+      setCanRecover(res.can_recover);
+      setRecoverableCount(res.recoverable_count);
     } finally {
       setLoading(false);
     }
@@ -87,11 +96,15 @@ export function ReviewPage({
           activeCard.next_plausible_category?.id ?? null
         );
         setFlyDir(null);
+        setCanRecover(res.can_recover);
+        setRecoverableCount(res.recoverable_count);
         onSwiped(res);
-        // Refresh queue so swiped-down cards move later in the queue cleanly.
+        // Refresh queue so same-merchant confirmed cards leave and swiped-down cards move later.
         const fresh = await api.getReviewQueue(maxConfidence, 40);
         setCards(fresh.items);
         setTotalUnverified(fresh.total_unverified);
+        setCanRecover(fresh.can_recover);
+        setRecoverableCount(fresh.recoverable_count);
       } catch {
         setFlyDir(null);
       } finally {
@@ -101,16 +114,53 @@ export function ReviewPage({
     [activeCard, submitting, maxConfidence, onSwiped]
   );
 
-  // Keyboard shortcuts for fast desktop triage (ArrowRight / ArrowLeft / ArrowDown).
+  const handleRecover = useCallback(async () => {
+    if (!canRecover || submitting) return;
+    setSubmitting(true);
+    setDrag({ x: 0, y: 0, active: false });
+    setFlyDir(null);
+
+    try {
+      const res = await api.recoverLastSwipe();
+      setCanRecover(res.can_recover);
+      setRecoverableCount(res.recoverable_count);
+      onRecovered(res);
+
+      const fresh = await api.getReviewQueue(maxConfidence, 40);
+      setTotalUnverified(fresh.total_unverified);
+      setCanRecover(fresh.can_recover);
+      setRecoverableCount(fresh.recoverable_count);
+
+      if (res.recovered_card) {
+        // Pin the recovered card right back to the top of the deck so the user can redo it immediately.
+        const rest = fresh.items.filter(
+          (item) => item.transaction.id !== res.recovered_card!.transaction.id
+        );
+        setCards([res.recovered_card, ...rest]);
+      } else {
+        setCards(fresh.items);
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  }, [canRecover, submitting, maxConfidence, onRecovered]);
+
+  // Keyboard shortcuts for fast desktop triage (ArrowRight / ArrowLeft / ArrowDown / Z or Ctrl+Z).
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!activeCard || submitting) return;
+      if (submitting) return;
       if (
         document.activeElement &&
         ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)
       ) {
         return;
       }
+      if ((e.key.toLowerCase() === 'z' && (e.metaKey || e.ctrlKey || !e.altKey)) && canRecover) {
+        e.preventDefault();
+        handleRecover();
+        return;
+      }
+      if (!activeCard) return;
       if (e.key === 'ArrowRight') {
         e.preventDefault();
         commitSwipe('right');
@@ -124,7 +174,7 @@ export function ReviewPage({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeCard, submitting, commitSwipe]);
+  }, [activeCard, submitting, canRecover, commitSwipe, handleRecover]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (submitting || !activeCard) return;
@@ -180,12 +230,12 @@ export function ReviewPage({
           </div>
           <h2 className="empty-title">No bank accounts linked yet</h2>
           <p className="empty-desc">
-            Link a fake bank account first to start swiping through ambiguous Zelle, Venmo, check,
-            and store transactions.
+            Link a bank account first to start swiping through ambiguous Zelle, Venmo, check, and
+            card transactions.
           </p>
           <button type="button" className="btn btn-primary" onClick={onOpenLinkModal}>
             <Plus size={16} />
-            Link a Fake Bank Account
+            Link a Bank Account
           </button>
         </div>
       </section>
@@ -256,15 +306,29 @@ export function ReviewPage({
               ? 'No low-confidence expenses remain. Switch to "All Unverified" to review higher-confidence items.'
               : 'Every single expense has been verified at 100% category reliability.'}
           </p>
-          {maxConfidence < 99 && (
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={() => setMaxConfidence(99)}
-            >
-              Show All Unverified
-            </button>
-          )}
+          <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
+            {canRecover && (
+              <button
+                id="swipe-btn-recover"
+                type="button"
+                className="swipe-recover-btn"
+                disabled={submitting}
+                onClick={handleRecover}
+              >
+                <RotateCcw size={15} />
+                <span>Recover Last Swipe</span>
+              </button>
+            )}
+            {maxConfidence < 99 && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setMaxConfidence(99)}
+              >
+                Show All Unverified
+              </button>
+            )}
+          </div>
         </div>
       ) : (
         <div className="swipe-stage">
@@ -367,6 +431,16 @@ export function ReviewPage({
                   </div>
                 </div>
 
+                {activeCard.same_merchant_count > 1 && (
+                  <div className="same-merchant-banner" id="same-merchant-banner">
+                    <Layers size={14} style={{ flexShrink: 0 }} />
+                    <span>
+                      Swiping ← or → confirms all {activeCard.same_merchant_count} expenses from
+                      this merchant
+                    </span>
+                  </div>
+                )}
+
                 {activeCard.transaction.rejected_category_ids.length > 0 && (
                   <div className="card-meta" style={{ marginTop: 8 }}>
                     Previously ruled out {activeCard.transaction.rejected_category_ids.length}{' '}
@@ -448,9 +522,28 @@ export function ReviewPage({
             </button>
           </div>
 
-          <p className="swipe-hint">
-            Drag card or use arrow keys: <strong>←</strong> switch to next plausible •{' '}
-            <strong>↓</strong> neither (ask later) • <strong>→</strong> confirm current
+          {/* Recover (Undo Last Swipe) */}
+          <div className="swipe-recover-row">
+            <button
+              id="swipe-btn-recover"
+              type="button"
+              className="swipe-recover-btn"
+              disabled={submitting || !canRecover}
+              onClick={handleRecover}
+            >
+              <RotateCcw size={15} />
+              <span>
+                Recover{recoverableCount > 1 ? ` (${recoverableCount})` : ' Last Swipe'}
+              </span>
+            </button>
+          </div>
+
+          <p className="swipe-hint swipe-hint-desktop">
+            Drag card or use keys: <strong>←</strong> next plausible • <strong>↓</strong> neither •{' '}
+            <strong>→</strong> confirm • <strong>Z</strong> recover
+          </p>
+          <p className="swipe-hint swipe-hint-mobile">
+            Swipe card left, right, or down — or tap below
           </p>
         </div>
       )}

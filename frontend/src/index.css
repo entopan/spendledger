@@ -84,11 +84,11 @@ textarea {
   position: sticky;
   top: 0;
   z-index: 30;
-  background: rgba(245, 245, 240, 0.88);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background: rgba(245, 245, 240, 0.96);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
   border-bottom: 1px solid var(--border-hairline);
-  padding: max(12px, env(safe-area-inset-top)) 14px 12px;
+  padding: max(10px, env(safe-area-inset-top)) 14px 10px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1631,8 +1631,59 @@ textarea {
   background: var(--accent-hover);
 }
 
+.swipe-recover-row {
+  display: flex;
+  justify-content: center;
+  margin-top: 10px;
+  width: 100%;
+}
+
+.swipe-recover-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 9px 16px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--ink-secondary);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+}
+
+.swipe-recover-btn:hover:not(:disabled) {
+  background: var(--bg-subtle);
+  color: var(--ink-primary);
+  border-color: var(--ink-muted);
+}
+
+.swipe-recover-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.swipe-recover-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.same-merchant-banner {
+  margin-top: 10px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 12px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .swipe-hint {
-  margin: 14px 0 0;
+  margin: 12px 0 0;
   font-size: 12px;
   color: var(--ink-muted);
   text-align: center;
@@ -1793,4 +1844,178 @@ textarea {
 .btn-ghost-signout:hover {
   background: var(--bg-subtle);
   color: var(--ink-primary);
+}
+
+/* ---------- iPhone-First Proportional Layout ---------- */
+.swipe-hint-mobile {
+  display: none;
+}
+
+@media (max-width: 839px) {
+  /* Prevent iOS Safari automatic zoom when focusing text inputs or selects */
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+
+  .main-content {
+    padding: 12px 14px calc(var(--bottom-nav-height) + env(safe-area-inset-bottom) + 20px);
+  }
+
+  .page-header {
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+
+  .page-title {
+    font-size: 21px;
+    line-height: 1.18;
+  }
+
+  .page-subtitle {
+    margin-top: 2px;
+    font-size: 12.5px;
+  }
+
+  /* Native iOS-style full-width segmented controls in mobile page headers */
+  .page-header .header-actions {
+    width: 100%;
+  }
+
+  .page-header .segmented {
+    display: flex;
+    width: 100%;
+  }
+
+  .page-header .segmented-btn {
+    flex: 1;
+    text-align: center;
+    padding: 7px 6px;
+    font-size: 12.5px;
+  }
+
+  .card {
+    padding: 16px;
+  }
+
+  .kpi-value {
+    font-size: 32px;
+  }
+
+  /* Fit the full Swipe card + 3 action buttons + Recover above the iPhone bottom tab bar */
+  .swipe-stage {
+    margin-top: 0;
+  }
+
+  .swipe-deck {
+    min-height: 0;
+    margin-bottom: 12px;
+  }
+
+  .swipe-card {
+    padding: 15px 16px;
+    gap: 10px;
+    border-radius: 18px;
+  }
+
+  .swipe-card-active {
+    min-height: 0;
+  }
+
+  .swipe-card-body {
+    padding: 2px 0;
+  }
+
+  .swipe-card-merchant {
+    font-size: 18px;
+    line-height: 1.22;
+  }
+
+  .swipe-card-amount {
+    font-size: 30px;
+    margin: 4px 0 8px;
+  }
+
+  .swipe-card-meta-row {
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+
+  .swipe-account-tag {
+    font-size: 12.5px;
+  }
+
+  .bank-code-box {
+    padding: 7px 10px;
+  }
+
+  .bank-code-label {
+    font-size: 10px;
+  }
+
+  .bank-code-value {
+    font-size: 11.5px;
+  }
+
+  .same-merchant-banner {
+    margin-top: 8px;
+    padding: 6px 10px;
+    font-size: 11.5px;
+    line-height: 1.3;
+    text-align: left;
+  }
+
+  .swipe-choice-bar {
+    padding-top: 10px;
+    gap: 8px;
+  }
+
+  .swipe-choice-dir {
+    font-size: 10.5px;
+  }
+
+  .swipe-choice-cat {
+    font-size: 13.5px;
+  }
+
+  .swipe-actions {
+    gap: 8px;
+  }
+
+  .swipe-action-btn {
+    min-height: 44px;
+    padding: 10px 8px;
+    font-size: 13px;
+    gap: 5px;
+  }
+
+  .swipe-recover-row {
+    margin-top: 8px;
+  }
+
+  .swipe-recover-btn {
+    min-height: 38px;
+    padding: 8px 16px;
+    font-size: 12.5px;
+  }
+
+  .swipe-hint-desktop {
+    display: none;
+  }
+
+  .swipe-hint-mobile {
+    display: block;
+    margin-top: 8px;
+    font-size: 11.5px;
+  }
+
+  /* Place mobile toast below top header so it never blocks thumb controls or Recover */
+  .toast {
+    top: calc(60px + env(safe-area-inset-top));
+    bottom: auto;
+    max-width: calc(100vw - 28px);
+    padding: 9px 14px;
+    font-size: 12.5px;
+  }
 }

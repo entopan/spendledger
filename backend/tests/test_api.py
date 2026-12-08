@@ -157,15 +157,28 @@ def test_swipe_right_left_and_down_mechanics(client: TestClient):
         },
     )
 
-    queue_res = client.get("/api/transactions/review-queue?limit=10")
+    queue_res = client.get("/api/transactions/review-queue?limit=40")
     assert queue_res.status_code == 200
     queue = queue_res.json()
     assert queue["total_unverified"] >= 10
+    assert queue["can_recover"] is False
     cards = queue["items"]
     assert cards[0]["transaction"]["category_confidence"] <= cards[-1]["transaction"]["category_confidence"]
     assert cards[0]["next_plausible_category"] is not None
 
-    c0 = cards[0]
+    # Pick 3 cards with distinct merchants so Right/Left bulk merchant rules don't overlap c2.
+    distinct: list[dict] = []
+    seen_merchants: set[str] = set()
+    for card in cards:
+        m = card["transaction"]["merchant_name"].strip().lower()
+        if m not in seen_merchants:
+            seen_merchants.add(m)
+            distinct.append(card)
+        if len(distinct) == 3:
+            break
+    assert len(distinct) == 3
+
+    c0, c1, c2 = distinct
     right_res = client.post(
         f"/api/transactions/{c0['transaction']['id']}/swipe",
         json={"direction": "right", "presented_alternative_id": c0["next_plausible_category"]["id"]},
@@ -173,8 +186,8 @@ def test_swipe_right_left_and_down_mechanics(client: TestClient):
     assert right_res.status_code == 200
     assert right_res.json()["assigned_category"]["id"] == c0["current_category"]["id"]
     assert right_res.json()["confidence"] == 100
+    assert right_res.json()["can_recover"] is True
 
-    c1 = cards[1]
     alt_id = c1["next_plausible_category"]["id"]
     left_res = client.post(
         f"/api/transactions/{c1['transaction']['id']}/swipe",
@@ -184,7 +197,6 @@ def test_swipe_right_left_and_down_mechanics(client: TestClient):
     assert left_res.json()["assigned_category"]["id"] == alt_id
     assert left_res.json()["confidence"] == 100
 
-    c2 = cards[2]
     orig_cat_id = c2["current_category"]["id"]
     orig_alt_id = c2["next_plausible_category"]["id"]
     orig_conf = c2["transaction"]["category_confidence"]
@@ -206,6 +218,130 @@ def test_swipe_right_left_and_down_mechanics(client: TestClient):
     assert c1["transaction"]["id"] not in next_ids
     assert c2["transaction"]["id"] in next_ids
     assert next_ids[0] != c2["transaction"]["id"]
+
+
+def test_swipe_same_merchant_propagation_future_sync_and_recover(client: TestClient):
+    link_res = client.post(
+        "/api/accounts/link",
+        json={
+            "provider_institution_id": "mock_atlas_bank",
+            "selected_account_ids": ["mock_acc_atlas_checking", "mock_acc_atlas_card"],
+        },
+    )
+    assert link_res.status_code == 201
+    inst_id = link_res.json()["institution"]["id"]
+
+    # Recover with empty history returns 404
+    assert client.post("/api/transactions/swipe/recover").status_code == 404
+
+    # Find a merchant with multiple unverified transactions (e.g. Trader Joe's, Amazon, Blue Bottle)
+    queue = client.get("/api/transactions/review-queue?limit=100").json()
+    multi_card = next(c for c in queue["items"] if c["same_merchant_count"] >= 2)
+    merchant = multi_card["transaction"]["merchant_name"]
+    expected_count = multi_card["same_merchant_count"]
+    tx_id = multi_card["transaction"]["id"]
+    orig_cat_id = multi_card["current_category"]["id"]
+    alt_cat_id = multi_card["next_plausible_category"]["id"]
+
+    # Snapshot all transactions for this merchant before swipe
+    before_txs = [
+        t
+        for t in client.get("/api/transactions?limit=500").json()["items"]
+        if t["merchant_name"].strip().lower() == merchant.strip().lower()
+    ]
+    assert len(before_txs) == expected_count
+    assert all(t["category_confidence"] < 100 for t in before_txs)
+
+    # 1. Swipe DOWN should only modify this single transaction (not bulk-confirm siblings)
+    down_res = client.post(
+        f"/api/transactions/{tx_id}/swipe",
+        json={"direction": "down", "presented_alternative_id": alt_cat_id},
+    )
+    assert down_res.status_code == 200
+    assert down_res.json()["merchant_updated_count"] == 1
+    mid_txs = [
+        t
+        for t in client.get("/api/transactions?limit=500").json()["items"]
+        if t["merchant_name"].strip().lower() == merchant.strip().lower()
+    ]
+    assert all(t["category_confidence"] < 100 for t in mid_txs)
+
+    # 2. Recover the Swipe DOWN -> restores exact prior category & rejected list
+    rec_down = client.post("/api/transactions/swipe/recover")
+    assert rec_down.status_code == 200
+    rec_down_body = rec_down.json()
+    assert rec_down_body["previous_direction"] == "down"
+    assert rec_down_body["restored_count"] == 1
+    assert rec_down_body["recovered_card"]["transaction"]["id"] == tx_id
+    assert rec_down_body["recovered_card"]["current_category"]["id"] == orig_cat_id
+    assert rec_down_body["recovered_card"]["transaction"]["rejected_category_ids"] == []
+    assert rec_down_body["can_recover"] is False
+
+    # 3. Swipe LEFT -> updates ALL unverified transactions from the same merchant to 100% confidence!
+    left_res = client.post(
+        f"/api/transactions/{tx_id}/swipe",
+        json={"direction": "left", "presented_alternative_id": alt_cat_id},
+    )
+    assert left_res.status_code == 200
+    left_body = left_res.json()
+    assert left_body["merchant_updated_count"] == expected_count
+    assert left_body["can_recover"] is True
+
+    after_left = [
+        t
+        for t in client.get("/api/transactions?limit=500").json()["items"]
+        if t["merchant_name"].strip().lower() == merchant.strip().lower()
+    ]
+    assert all(t["category_id"] == alt_cat_id and t["category_confidence"] == 100 for t in after_left)
+
+    # None of those merchant's transactions remain in the review queue
+    after_queue = client.get("/api/transactions/review-queue?limit=100").json()["items"]
+    assert all(
+        c["transaction"]["merchant_name"].strip().lower() != merchant.strip().lower()
+        for c in after_queue
+    )
+
+    # 4. Recover the Swipe LEFT -> restores ALL sibling transactions AND removes the merchant rule!
+    rec_left = client.post("/api/transactions/swipe/recover")
+    assert rec_left.status_code == 200
+    rec_left_body = rec_left.json()
+    assert rec_left_body["previous_direction"] == "left"
+    assert rec_left_body["restored_count"] == expected_count
+    assert rec_left_body["recovered_card"]["transaction"]["id"] == tx_id
+    assert rec_left_body["recovered_card"]["same_merchant_count"] == expected_count
+
+    restored_txs = [
+        t
+        for t in client.get("/api/transactions?limit=500").json()["items"]
+        if t["merchant_name"].strip().lower() == merchant.strip().lower()
+    ]
+    assert all(t["category_id"] == orig_cat_id and t["category_confidence"] < 100 for t in restored_txs)
+
+    # 5. Swipe a merchant that appears in incremental sync ("Trader Joe's" or "Sweetgreen"),
+    #    confirm to a custom/alternate category, then run incremental sync and verify new tx arrives at 100%!
+    tj_tx = next(
+        t
+        for t in client.get("/api/transactions?limit=500").json()["items"]
+        if t["merchant_name"] == "Trader Joe's"
+    )
+    tj_left = client.post(
+        f"/api/transactions/{tj_tx['id']}/swipe",
+        json={"direction": "left", "presented_alternative_id": "cat_home"},
+    )
+    assert tj_left.status_code == 200
+    assert tj_left.json()["assigned_category"]["id"] == "cat_home"
+
+    # Incremental sync on Atlas adds a new "Trader Joe's" transaction -> should inherit cat_home @ 100%!
+    sync_res = client.post(f"/api/accounts/{inst_id}/sync")
+    assert sync_res.status_code == 200
+    assert sync_res.json()["added"] == 2
+    tj_all = [
+        t
+        for t in client.get("/api/transactions?limit=500").json()["items"]
+        if t["merchant_name"] == "Trader Joe's"
+    ]
+    assert all(t["category_id"] == "cat_home" and t["category_confidence"] == 100 for t in tj_all)
+
 
 
 def test_plaid_hosted_link_sync_update_mode_and_unlink(client: TestClient, monkeypatch):

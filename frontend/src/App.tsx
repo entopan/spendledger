@@ -16,6 +16,7 @@ import type {
   Institution,
   LinkBankResponse,
   PeriodKey,
+  RecoverSwipeResponse,
   SummaryResponse,
   SwipeResponse,
   SyncResult,
@@ -238,16 +239,34 @@ export default function App() {
     loadSummary();
     api.getCategories().then(setCategories);
 
+    const bulkSuffix =
+      res.merchant_updated_count > 1
+        ? ` for all ${res.merchant_updated_count} "${res.transaction.merchant_name}" expenses`
+        : '';
+
     if (res.direction === 'right') {
-      showToast(`Confirmed "${res.assigned_category.name}" (100% reliable)`);
+      showToast(`Confirmed "${res.assigned_category.name}"${bulkSuffix} (100% reliable)`);
     } else if (res.direction === 'left') {
-      showToast(`Updated to "${res.assigned_category.name}" (100% reliable)`);
+      showToast(`Updated${bulkSuffix} to "${res.assigned_category.name}" (100% reliable)`);
     } else {
       showToast(
         res.cycle_reset
           ? `Cycled categories → trying "${res.assigned_category.name}" (${res.confidence}%) later`
           : `Ruled out both → trying "${res.assigned_category.name}" (${res.confidence}%) later`
       );
+    }
+  };
+
+  const handleRecovered = (res: RecoverSwipeResponse) => {
+    setUnverifiedCount(res.remaining_unverified);
+    loadSummary();
+    api.getCategories().then(setCategories);
+
+    const merchant = res.recovered_card?.transaction.merchant_name ?? 'last swipe';
+    if (res.restored_count > 1) {
+      showToast(`Recovered all ${res.restored_count} "${merchant}" expenses — ready to re-swipe`);
+    } else {
+      showToast(`Recovered "${merchant}" — ready to re-swipe`);
     }
   };
 
@@ -329,6 +348,7 @@ export default function App() {
             institutions={institutions}
             refreshKey={refreshKey}
             onSwiped={handleSwiped}
+            onRecovered={handleRecovered}
             onOpenLinkModal={openNewLinkModal}
           />
         )}

@@ -142,11 +142,14 @@ export interface ReviewCard {
   current_category: CategoryBadge;
   next_plausible_category: CategoryBadge | null;
   remaining_candidates: number;
+  same_merchant_count: number;
 }
 
 export interface ReviewQueueResponse {
   items: ReviewCard[];
   total_unverified: number;
+  can_recover: boolean;
+  recoverable_count: number;
 }
 
 export interface SwipeResponse {
@@ -157,6 +160,18 @@ export interface SwipeResponse {
   rejected_category_ids: string[];
   cycle_reset: boolean;
   remaining_unverified: number;
+  merchant_updated_count: number;
+  can_recover: boolean;
+  recoverable_count: number;
+}
+
+export interface RecoverSwipeResponse {
+  recovered_card: ReviewCard | null;
+  restored_count: number;
+  previous_direction: SwipeDirection;
+  remaining_unverified: number;
+  can_recover: boolean;
+  recoverable_count: number;
 }
 
 export interface CategorySummaryItem {

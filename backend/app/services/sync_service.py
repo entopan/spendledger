@@ -9,7 +9,7 @@ from app.providers.base import BankSyncProvider, ProviderSyncBatch, ProviderTran
 from app.providers.mock_plaid import MockPlaidProvider
 from app.providers.plaid_live import PlaidAPIError, PlaidLiveProvider
 from app.security import decrypt_secret, encrypt_secret
-from app.services.categorization import compute_initial_confidence
+from app.services.categorization import compute_initial_confidence, normalize_merchant_key
 
 KEYWORD_RULES: list[tuple[tuple[str, ...], str]] = [
     (("trader joe", "whole foods", "wholefds", "costco", "market", "grocery", "safeway"), "Groceries"),
@@ -36,7 +36,18 @@ def _resolve_category_and_confidence(
     conn: sqlite3.Connection, tx: ProviderTransaction
 ) -> tuple[str, int]:
     rows = conn.execute("SELECT id, name FROM categories").fetchall()
+    by_id = {row["id"] for row in rows}
     by_lower = {row["name"].lower(): row["id"] for row in rows}
+
+    # Check learned merchant rule first (set when the user confirms a merchant via Swipe).
+    merchant_key = normalize_merchant_key(tx.merchant_name)
+    if merchant_key and not tx.is_transfer:
+        rule = conn.execute(
+            "SELECT category_id FROM merchant_rules WHERE merchant_key = ?",
+            (merchant_key,),
+        ).fetchone()
+        if rule and rule["category_id"] in by_id:
+            return str(rule["category_id"]), 100
 
     matched_hint = False
     matched_keyword = False

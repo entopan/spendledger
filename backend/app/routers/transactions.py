@@ -3,6 +3,7 @@ from fastapi import APIRouter, HTTPException, Query
 from app.database import get_db
 from app.models import (
     CategoryBadge,
+    RecoverSwipeResponse,
     ReviewCardOut,
     ReviewQueueResponse,
     SwipeRequest,
@@ -14,7 +15,10 @@ from app.models import (
 from app.services.categorization import (
     apply_swipe_decision,
     get_next_plausible_category,
+    get_swipe_history_count,
+    normalize_merchant_key,
     parse_rejected_ids,
+    recover_last_swipe,
 )
 
 router = APIRouter(prefix="/api/transactions", tags=["transactions"])
@@ -62,6 +66,41 @@ def _row_to_tx(r) -> TransactionOut:
     )
 
 
+def _count_unverified_by_merchant(conn) -> dict[str, int]:
+    rows = conn.execute(
+        """
+        SELECT merchant_name
+        FROM transactions
+        WHERE is_transfer = 0 AND category_confidence < 100
+        """
+    ).fetchall()
+    counts: dict[str, int] = {}
+    for r in rows:
+        key = normalize_merchant_key(r["merchant_name"])
+        if key:
+            counts[key] = counts.get(key, 0) + 1
+    return counts
+
+
+def _build_review_card(row, all_cats, merchant_counts: dict[str, int]) -> ReviewCardOut:
+    tx_out = _row_to_tx(row)
+    current_badge = CategoryBadge(
+        id=tx_out.category_id,
+        name=tx_out.category_name,
+        color=tx_out.category_color,
+    )
+    next_badge, remaining_candidates = get_next_plausible_category(row, all_cats)
+    m_key = normalize_merchant_key(tx_out.merchant_name)
+    same_merchant_count = merchant_counts.get(m_key, 1) if m_key else 1
+    return ReviewCardOut(
+        transaction=tx_out,
+        current_category=current_badge,
+        next_plausible_category=next_badge,
+        remaining_candidates=remaining_candidates,
+        same_merchant_count=max(1, same_merchant_count),
+    )
+
+
 @router.get("/review-queue", response_model=ReviewQueueResponse)
 def get_review_queue(
     max_confidence: int = Query(default=99, ge=0, le=99),
@@ -101,36 +140,61 @@ def get_review_queue(
             (max_confidence, limit),
         ).fetchall()
 
-    cards: list[ReviewCardOut] = []
-    for row in rows:
-        tx_out = _row_to_tx(row)
-        current_badge = CategoryBadge(
-            id=tx_out.category_id,
-            name=tx_out.category_name,
-            color=tx_out.category_color,
-        )
-        next_badge, remaining_candidates = get_next_plausible_category(row, all_cats)
-        cards.append(
-            ReviewCardOut(
-                transaction=tx_out,
-                current_category=current_badge,
-                next_plausible_category=next_badge,
-                remaining_candidates=remaining_candidates,
-            )
-        )
+        merchant_counts = _count_unverified_by_merchant(conn)
+        recoverable_count = get_swipe_history_count(conn)
 
-    return ReviewQueueResponse(items=cards, total_unverified=int(total_unverified))
+    cards = [_build_review_card(row, all_cats, merchant_counts) for row in rows]
+    return ReviewQueueResponse(
+        items=cards,
+        total_unverified=int(total_unverified),
+        can_recover=recoverable_count > 0,
+        recoverable_count=recoverable_count,
+    )
+
+
+@router.post("/swipe/recover", response_model=RecoverSwipeResponse)
+def recover_swipe():
+    """Undo the most recent swipe decision (including any same-merchant bulk updates)."""
+    with get_db() as conn:
+        try:
+            recovered_tx_id, previous_direction, restored_count = recover_last_swipe(conn)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        all_cats = conn.execute(
+            "SELECT id, name, color, sort_order FROM categories ORDER BY sort_order ASC, name ASC"
+        ).fetchall()
+        merchant_counts = _count_unverified_by_merchant(conn)
+        row = conn.execute(f"{TX_JOIN_SELECT} WHERE t.id = ?", (recovered_tx_id,)).fetchone()
+        recovered_card = (
+            _build_review_card(row, all_cats, merchant_counts) if row is not None else None
+        )
+        remaining = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM transactions WHERE is_transfer = 0 AND category_confidence < 100"
+        ).fetchone()["cnt"]
+        recoverable_count = get_swipe_history_count(conn)
+
+    return RecoverSwipeResponse(
+        recovered_card=recovered_card,
+        restored_count=restored_count,
+        previous_direction=previous_direction,  # type: ignore[arg-type]
+        remaining_unverified=int(remaining),
+        can_recover=recoverable_count > 0,
+        recoverable_count=recoverable_count,
+    )
 
 
 @router.post("/{tx_id}/swipe", response_model=SwipeResponse)
 def swipe_transaction(tx_id: str, payload: SwipeRequest):
     with get_db() as conn:
         try:
-            _, assigned_badge, rejected_ids, cycle_reset = apply_swipe_decision(
-                conn,
-                tx_id=tx_id,
-                direction=payload.direction,
-                presented_alternative_id=payload.presented_alternative_id,
+            _, assigned_badge, rejected_ids, cycle_reset, merchant_updated_count = (
+                apply_swipe_decision(
+                    conn,
+                    tx_id=tx_id,
+                    direction=payload.direction,
+                    presented_alternative_id=payload.presented_alternative_id,
+                )
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -141,6 +205,7 @@ def swipe_transaction(tx_id: str, payload: SwipeRequest):
         remaining = conn.execute(
             "SELECT COUNT(*) AS cnt FROM transactions WHERE is_transfer = 0 AND category_confidence < 100"
         ).fetchone()["cnt"]
+        recoverable_count = get_swipe_history_count(conn)
 
     tx_out = _row_to_tx(row)
     return SwipeResponse(
@@ -151,6 +216,9 @@ def swipe_transaction(tx_id: str, payload: SwipeRequest):
         rejected_category_ids=rejected_ids,
         cycle_reset=cycle_reset,
         remaining_unverified=int(remaining),
+        merchant_updated_count=merchant_updated_count,
+        can_recover=recoverable_count > 0,
+        recoverable_count=recoverable_count,
     )
 
 

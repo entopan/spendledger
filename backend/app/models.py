@@ -182,11 +182,14 @@ class ReviewCardOut(BaseModel):
     current_category: CategoryBadge
     next_plausible_category: CategoryBadge | None
     remaining_candidates: int
+    same_merchant_count: int = 1
 
 
 class ReviewQueueResponse(BaseModel):
     items: list[ReviewCardOut]
     total_unverified: int
+    can_recover: bool = False
+    recoverable_count: int = 0
 
 
 class SwipeRequest(BaseModel):
@@ -202,6 +205,18 @@ class SwipeResponse(BaseModel):
     rejected_category_ids: list[str]
     cycle_reset: bool = False
     remaining_unverified: int
+    merchant_updated_count: int = 1
+    can_recover: bool = True
+    recoverable_count: int = 1
+
+
+class RecoverSwipeResponse(BaseModel):
+    recovered_card: ReviewCardOut | None = None
+    restored_count: int
+    previous_direction: Literal["right", "left", "down"]
+    remaining_unverified: int
+    can_recover: bool
+    recoverable_count: int
 
 
 class CategorySummaryItem(BaseModel):
