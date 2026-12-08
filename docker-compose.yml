@@ -1,0 +1,30 @@
+services:
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    environment:
+      SPENDING_DB_PATH: /app/data/spending.db
+      SPENDING_SYNC_PROVIDER: ${SPENDING_SYNC_PROVIDER:-auto}
+      SPENDING_PLAID_CLIENT_ID: ${SPENDING_PLAID_CLIENT_ID:-}
+      SPENDING_PLAID_SECRET: ${SPENDING_PLAID_SECRET:-}
+      SPENDING_PLAID_ENV: ${SPENDING_PLAID_ENV:-sandbox}
+      SPENDING_AUTH_REQUIRED: ${SPENDING_AUTH_REQUIRED:-false}
+      SPENDING_AUTH_USERNAME: ${SPENDING_AUTH_USERNAME:-}
+      SPENDING_AUTH_PASSWORD_HASH: ${SPENDING_AUTH_PASSWORD_HASH:-}
+      SPENDING_AUTH_PASSWORD: ${SPENDING_AUTH_PASSWORD:-}
+      SPENDING_SESSION_SECRET: ${SPENDING_SESSION_SECRET:-}
+      SPENDING_ENCRYPTION_KEY: ${SPENDING_ENCRYPTION_KEY:-}
+      SPENDING_SESSION_MAX_AGE_DAYS: ${SPENDING_SESSION_MAX_AGE_DAYS:-30}
+    volumes:
+      - spending_data:/app/data
+
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "8080:80"
+
+volumes:
+  spending_data:

@@ -1,0 +1,27 @@
+# Environment & secrets (NEVER commit)
+.env
+.env.*
+!.env.example
+
+# Python & backend runtime data
+backend/.venv/
+backend/data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite*
+.app_secrets.json
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Frontend build & dependencies
+frontend/node_modules/
+frontend/dist/
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

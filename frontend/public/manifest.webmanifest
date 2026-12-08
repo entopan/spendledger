@@ -1,0 +1,17 @@
+{
+  "name": "SpendLedger — Personal Spending Tracker",
+  "short_name": "SpendLedger",
+  "description": "Track personal spending across credit cards and checking accounts by category.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F6F6F3",
+  "theme_color": "#0F766E",
+  "icons": [
+    {
+      "src": "/icons/app-icon.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
+      "purpose": "any maskable"
+    }
+  ]
+}

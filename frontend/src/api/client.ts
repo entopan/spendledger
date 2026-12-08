@@ -1,0 +1,214 @@
+import type {
+  AccountType,
+  AppConfigStatus,
+  AuthStatus,
+  AvailableInstitution,
+  Category,
+  Institution,
+  LinkBankResponse,
+  PeriodKey,
+  PlaidCompleteResponse,
+  PlaidLinkTokenResponse,
+  ReviewQueueResponse,
+  SummaryResponse,
+  SwipeDirection,
+  SwipeResponse,
+  SyncResult,
+  Transaction,
+  TransactionListResponse,
+} from '../types/finance';
+
+export const UNAUTHORIZED_EVENT = 'spendledger:unauthorized';
+
+async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    credentials: 'same-origin',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+    ...init,
+  });
+
+  if (!res.ok) {
+    let detail = `Request failed (${res.status})`;
+    try {
+      const body = await res.json();
+      if (body?.detail) detail = String(body.detail);
+    } catch {
+      // keep default message
+    }
+    if (res.status === 401 && !url.startsWith('/api/auth/')) {
+      window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT));
+    }
+    throw new Error(detail);
+  }
+
+  if (res.status === 204) {
+    return undefined as T;
+  }
+  return res.json() as Promise<T>;
+}
+
+export const api = {
+  getAuthStatus: () => request<AuthStatus>('/api/auth/status'),
+
+  login: (username: string, password: string) =>
+    request<AuthStatus>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    }),
+
+  logout: () =>
+    request<AuthStatus>('/api/auth/logout', {
+      method: 'POST',
+    }),
+
+  getConfigStatus: () => request<AppConfigStatus>('/api/config/status'),
+
+  getProviderInstitutions: () =>
+    request<AvailableInstitution[]>('/api/providers/institutions'),
+
+  getAccounts: () => request<Institution[]>('/api/accounts'),
+
+  linkBank: (provider_institution_id: string, selected_account_ids: string[]) =>
+    request<LinkBankResponse>('/api/accounts/link', {
+      method: 'POST',
+      body: JSON.stringify({ provider_institution_id, selected_account_ids }),
+    }),
+
+  // --- Plaid Hosted Link ---
+  getPendingPlaidSession: () =>
+    request<PlaidLinkTokenResponse | null>('/api/plaid/pending-session'),
+
+  createPlaidLinkToken: (institutionId?: string) =>
+    request<PlaidLinkTokenResponse>('/api/plaid/link-token', {
+      method: 'POST',
+      body: JSON.stringify(institutionId ? { institution_id: institutionId } : {}),
+    }),
+
+  completePlaidLink: (link_token: string) =>
+    request<PlaidCompleteResponse>('/api/plaid/complete', {
+      method: 'POST',
+      body: JSON.stringify({ link_token }),
+    }),
+
+  sandboxQuickLink: (institution_id = 'ins_109508') =>
+    request<LinkBankResponse>('/api/plaid/sandbox-quick-link', {
+      method: 'POST',
+      body: JSON.stringify({ institution_id }),
+    }),
+
+  syncInstitution: (institutionId: string) =>
+    request<SyncResult>(`/api/accounts/${institutionId}/sync`, { method: 'POST' }),
+
+  syncAll: () => request<SyncResult[]>('/api/sync', { method: 'POST' }),
+
+  unlinkInstitution: (institutionId: string) =>
+    request<void>(`/api/accounts/${institutionId}`, { method: 'DELETE' }),
+
+  getSummary: (period: PeriodKey, accountType?: AccountType) => {
+    const params = new URLSearchParams({ period });
+    if (accountType) params.set('account_type', accountType);
+    return request<SummaryResponse>(`/api/summary?${params.toString()}`);
+  },
+
+  getTransactions: (filters: {
+    account_type?: AccountType;
+    account_id?: string;
+    category_id?: string;
+    payment_channel?: string;
+    search?: string;
+    include_transfers?: boolean;
+    start_date?: string;
+    end_date?: string;
+  }) => {
+    const params = new URLSearchParams();
+    if (filters.account_type) params.set('account_type', filters.account_type);
+    if (filters.account_id) params.set('account_id', filters.account_id);
+    if (filters.category_id) params.set('category_id', filters.category_id);
+    if (filters.payment_channel) params.set('payment_channel', filters.payment_channel);
+    if (filters.search) params.set('search', filters.search);
+    if (filters.include_transfers) params.set('include_transfers', 'true');
+    if (filters.start_date) params.set('start_date', filters.start_date);
+    if (filters.end_date) params.set('end_date', filters.end_date);
+    return request<TransactionListResponse>(`/api/transactions?${params.toString()}`);
+  },
+
+  getReviewQueue: (maxConfidence = 99, limit = 30) =>
+    request<ReviewQueueResponse>(
+      `/api/transactions/review-queue?max_confidence=${maxConfidence}&limit=${limit}`
+    ),
+
+  swipeTransaction: (
+    txId: string,
+    direction: SwipeDirection,
+    presented_alternative_id?: string | null
+  ) =>
+    request<SwipeResponse>(`/api/transactions/${txId}/swipe`, {
+      method: 'POST',
+      body: JSON.stringify({
+        direction,
+        presented_alternative_id: presented_alternative_id ?? null,
+      }),
+    }),
+
+  updateTransaction: (
+    txId: string,
+    payload: {
+      category_id?: string;
+      user_note?: string;
+      is_transfer?: boolean;
+      merchant_name?: string;
+    }
+  ) =>
+    request<Transaction>(`/api/transactions/${txId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  getCategories: () => request<Category[]>('/api/categories'),
+
+  createCategory: (name: string, color: string) =>
+    request<Category>('/api/categories', {
+      method: 'POST',
+      body: JSON.stringify({ name, color }),
+    }),
+
+  updateCategory: (id: string, payload: { name?: string; color?: string }) =>
+    request<Category>(`/api/categories/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteCategory: (id: string) =>
+    request<void>(`/api/categories/${id}`, { method: 'DELETE' }),
+};
+
+export function formatCurrency(amount: number): string {
+  const abs = Math.abs(amount);
+  const formatted = new Intl.NumberFormat('en-US', {
+    style: 'currency',
+    currency: 'USD',
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(abs);
+  return amount < 0 ? `-${formatted}` : formatted;
+}
+
+export function formatShortDate(isoDate: string): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  return dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
+export function formatFullDateHeader(isoDate: string): string {
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  return dt.toLocaleDateString('en-US', {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}

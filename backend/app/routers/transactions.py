@@ -1,0 +1,266 @@
+from fastapi import APIRouter, HTTPException, Query
+
+from app.database import get_db
+from app.models import (
+    CategoryBadge,
+    ReviewCardOut,
+    ReviewQueueResponse,
+    SwipeRequest,
+    SwipeResponse,
+    TransactionListResponse,
+    TransactionOut,
+    TransactionUpdate,
+)
+from app.services.categorization import (
+    apply_swipe_decision,
+    get_next_plausible_category,
+    parse_rejected_ids,
+)
+
+router = APIRouter(prefix="/api/transactions", tags=["transactions"])
+
+TX_JOIN_SELECT = """
+    SELECT
+        t.*,
+        a.name AS account_name,
+        a.mask AS account_mask,
+        a.type AS account_type,
+        i.name AS institution_name,
+        c.name AS category_name,
+        c.color AS category_color
+    FROM transactions t
+    JOIN accounts a ON a.id = t.account_id
+    JOIN institutions i ON i.id = a.institution_id
+    JOIN categories c ON c.id = t.category_id
+"""
+
+
+def _row_to_tx(r) -> TransactionOut:
+    return TransactionOut(
+        id=r["id"],
+        account_id=r["account_id"],
+        account_name=r["account_name"],
+        account_mask=r["account_mask"],
+        account_type=r["account_type"],
+        institution_name=r["institution_name"],
+        date=r["date"],
+        posted_date=r["posted_date"],
+        merchant_name=r["merchant_name"],
+        raw_description=r["raw_description"],
+        amount=round(float(r["amount"]), 2),
+        payment_channel=r["payment_channel"],
+        bank_category_code=r["bank_category_code"],
+        bank_category_label=r["bank_category_label"],
+        category_id=r["category_id"],
+        category_name=r["category_name"],
+        category_color=r["category_color"],
+        category_confidence=int(r["category_confidence"]),
+        rejected_category_ids=parse_rejected_ids(r["rejected_category_ids"]),
+        user_note=r["user_note"],
+        is_pending=bool(r["is_pending"]),
+        is_transfer=bool(r["is_transfer"]),
+    )
+
+
+@router.get("/review-queue", response_model=ReviewQueueResponse)
+def get_review_queue(
+    max_confidence: int = Query(default=99, ge=0, le=99),
+    limit: int = Query(default=30, ge=1, le=100),
+):
+    """Return unverified transactions (< 100 confidence) ordered for card-by-card swipe review.
+
+    Cards never swiped before appear first (lowest confidence first), while cards swiped down
+    move behind them via `last_reviewed_at` so they reappear later for another swipe.
+    """
+    with get_db() as conn:
+        all_cats = conn.execute(
+            "SELECT id, name, color, sort_order FROM categories ORDER BY sort_order ASC, name ASC"
+        ).fetchall()
+
+        total_unverified = conn.execute(
+            """
+            SELECT COUNT(*) AS cnt
+            FROM transactions
+            WHERE is_transfer = 0 AND category_confidence <= ?
+            """,
+            (max_confidence,),
+        ).fetchone()["cnt"]
+
+        rows = conn.execute(
+            f"""
+            {TX_JOIN_SELECT}
+            WHERE t.is_transfer = 0
+              AND t.category_confidence <= ?
+            ORDER BY
+                CASE WHEN t.last_reviewed_at IS NULL THEN 0 ELSE 1 END ASC,
+                t.last_reviewed_at ASC,
+                t.category_confidence ASC,
+                t.date DESC
+            LIMIT ?
+            """,
+            (max_confidence, limit),
+        ).fetchall()
+
+    cards: list[ReviewCardOut] = []
+    for row in rows:
+        tx_out = _row_to_tx(row)
+        current_badge = CategoryBadge(
+            id=tx_out.category_id,
+            name=tx_out.category_name,
+            color=tx_out.category_color,
+        )
+        next_badge, remaining_candidates = get_next_plausible_category(row, all_cats)
+        cards.append(
+            ReviewCardOut(
+                transaction=tx_out,
+                current_category=current_badge,
+                next_plausible_category=next_badge,
+                remaining_candidates=remaining_candidates,
+            )
+        )
+
+    return ReviewQueueResponse(items=cards, total_unverified=int(total_unverified))
+
+
+@router.post("/{tx_id}/swipe", response_model=SwipeResponse)
+def swipe_transaction(tx_id: str, payload: SwipeRequest):
+    with get_db() as conn:
+        try:
+            _, assigned_badge, rejected_ids, cycle_reset = apply_swipe_decision(
+                conn,
+                tx_id=tx_id,
+                direction=payload.direction,
+                presented_alternative_id=payload.presented_alternative_id,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        row = conn.execute(f"{TX_JOIN_SELECT} WHERE t.id = ?", (tx_id,)).fetchone()
+        remaining = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM transactions WHERE is_transfer = 0 AND category_confidence < 100"
+        ).fetchone()["cnt"]
+
+    tx_out = _row_to_tx(row)
+    return SwipeResponse(
+        transaction=tx_out,
+        direction=payload.direction,
+        assigned_category=assigned_badge,
+        confidence=tx_out.category_confidence,
+        rejected_category_ids=rejected_ids,
+        cycle_reset=cycle_reset,
+        remaining_unverified=int(remaining),
+    )
+
+
+@router.get("", response_model=TransactionListResponse)
+def list_transactions(
+    account_type: str | None = Query(default=None, pattern="^(credit|depository)$"),
+    account_id: str | None = None,
+    category_id: str | None = None,
+    payment_channel: str | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    search: str | None = None,
+    include_transfers: bool = False,
+    limit: int = Query(default=200, ge=1, le=500),
+):
+    conditions: list[str] = []
+    params: list[object] = []
+
+    if not include_transfers:
+        conditions.append("t.is_transfer = 0")
+    if account_type:
+        conditions.append("a.type = ?")
+        params.append(account_type)
+    if account_id:
+        conditions.append("t.account_id = ?")
+        params.append(account_id)
+    if category_id:
+        conditions.append("t.category_id = ?")
+        params.append(category_id)
+    if payment_channel:
+        conditions.append("t.payment_channel = ?")
+        params.append(payment_channel)
+    if start_date:
+        conditions.append("t.date >= ?")
+        params.append(start_date)
+    if end_date:
+        conditions.append("t.date <= ?")
+        params.append(end_date)
+    if search and search.strip():
+        like = f"%{search.strip().lower()}%"
+        conditions.append(
+            "(LOWER(t.merchant_name) LIKE ? OR LOWER(t.raw_description) LIKE ? OR LOWER(t.user_note) LIKE ? OR LOWER(t.bank_category_code) LIKE ?)"
+        )
+        params.extend([like, like, like, like])
+
+    where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+
+    with get_db() as conn:
+        rows = conn.execute(
+            f"""
+            {TX_JOIN_SELECT}
+            {where_sql}
+            ORDER BY t.date DESC, t.is_pending DESC, t.id DESC
+            LIMIT ?
+            """,
+            [*params, limit],
+        ).fetchall()
+
+        agg = conn.execute(
+            f"""
+            SELECT
+                COUNT(*) AS cnt,
+                COALESCE(SUM(CASE WHEN t.is_transfer = 0 THEN t.amount ELSE 0.0 END), 0.0) AS total_spend
+            FROM transactions t
+            JOIN accounts a ON a.id = t.account_id
+            {where_sql}
+            """,
+            params,
+        ).fetchone()
+
+    return TransactionListResponse(
+        items=[_row_to_tx(r) for r in rows],
+        total_count=int(agg["cnt"]),
+        total_spend=round(float(agg["total_spend"]), 2),
+    )
+
+
+@router.patch("/{tx_id}", response_model=TransactionOut)
+def update_transaction(tx_id: str, payload: TransactionUpdate):
+    with get_db() as conn:
+        existing = conn.execute("SELECT id FROM transactions WHERE id = ?", (tx_id,)).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="Transaction not found.")
+
+        updates: list[str] = []
+        params: list[object] = []
+
+        if payload.category_id is not None:
+            cat = conn.execute("SELECT id FROM categories WHERE id = ?", (payload.category_id,)).fetchone()
+            if not cat:
+                raise HTTPException(status_code=400, detail="Category does not exist.")
+            updates.append("category_id = ?")
+            params.append(payload.category_id)
+            # Manual category selection by user sets reliability to 100%.
+            updates.append("category_confidence = 100")
+        if payload.user_note is not None:
+            updates.append("user_note = ?")
+            params.append(payload.user_note.strip())
+        if payload.is_transfer is not None:
+            updates.append("is_transfer = ?")
+            params.append(1 if payload.is_transfer else 0)
+        if payload.merchant_name is not None:
+            updates.append("merchant_name = ?")
+            params.append(payload.merchant_name.strip())
+
+        if updates:
+            conn.execute(
+                f"UPDATE transactions SET {', '.join(updates)} WHERE id = ?",
+                [*params, tx_id],
+            )
+
+        row = conn.execute(f"{TX_JOIN_SELECT} WHERE t.id = ?", (tx_id,)).fetchone()
+        return _row_to_tx(row)

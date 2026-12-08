@@ -1,0 +1,246 @@
+from typing import Literal
+from pydantic import BaseModel, Field
+
+
+class AuthLoginRequest(BaseModel):
+    username: str = ""
+    password: str = Field(min_length=1)
+
+
+class AuthStatusResponse(BaseModel):
+    auth_enabled: bool
+    authenticated: bool
+    username_required: bool
+    misconfigured: bool = False
+    message: str = ""
+    username: str = ""
+
+
+class AppConfigStatus(BaseModel):
+    provider_mode: Literal["mock", "plaid"]
+    plaid_configured: bool
+    plaid_env: Literal["sandbox", "production"]
+    linked_plaid_items: int
+    trial_item_limit: int = 10
+
+
+class MockAccountPreview(BaseModel):
+    provider_account_id: str
+    name: str
+    mask: str
+    type: Literal["credit", "depository"]
+    subtype: str
+    current_balance: float
+
+
+class AvailableInstitution(BaseModel):
+    provider_institution_id: str
+    name: str
+    tagline: str
+    accent_color: str
+    already_linked: bool = False
+    accounts: list[MockAccountPreview]
+
+
+class LinkBankRequest(BaseModel):
+    provider_institution_id: str
+    selected_account_ids: list[str] = Field(min_length=1)
+
+
+class PlaidLinkTokenRequest(BaseModel):
+    institution_id: str | None = None
+
+
+class PlaidLinkTokenResponse(BaseModel):
+    link_token: str
+    hosted_link_url: str
+    expiration: str | None = None
+    mode: Literal["new", "update"] = "new"
+    institution_id: str | None = None
+
+
+class PlaidCompleteRequest(BaseModel):
+    link_token: str
+
+
+class PlaidSandboxQuickLinkRequest(BaseModel):
+    institution_id: str = "ins_109508"  # First Platypus Bank (Plaid Sandbox)
+
+
+class AccountOut(BaseModel):
+    id: str
+    institution_id: str
+    institution_name: str
+    provider_account_id: str
+    name: str
+    mask: str
+    type: Literal["credit", "depository"]
+    subtype: str
+    current_balance: float
+    is_active: bool
+
+
+class InstitutionOut(BaseModel):
+    id: str
+    provider_institution_id: str
+    name: str
+    provider_type: str
+    status: str
+    error_message: str = ""
+    last_synced_at: str | None
+    accounts: list[AccountOut]
+
+
+class SyncResult(BaseModel):
+    institution_id: str
+    institution_name: str
+    added: int
+    modified: int
+    removed: int
+    synced_at: str
+
+
+class LinkBankResponse(BaseModel):
+    institution: InstitutionOut
+    sync: SyncResult
+
+
+class PlaidCompleteResponse(BaseModel):
+    status: Literal["pending", "exited", "linked", "updated"]
+    message: str = ""
+    institution: InstitutionOut | None = None
+    sync: SyncResult | None = None
+
+
+class CategoryOut(BaseModel):
+    id: str
+    name: str
+    color: str
+    sort_order: int
+    transaction_count: int = 0
+    total_spend: float = 0.0
+
+
+class CategoryCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+    color: str = Field(default="#0F766E", pattern=r"^#[0-9A-Fa-f]{6}$")
+
+
+class CategoryUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=40)
+    color: str | None = Field(default=None, pattern=r"^#[0-9A-Fa-f]{6}$")
+
+
+class CategoryBadge(BaseModel):
+    id: str
+    name: str
+    color: str
+
+
+class TransactionOut(BaseModel):
+    id: str
+    account_id: str
+    account_name: str
+    account_mask: str
+    account_type: Literal["credit", "depository"]
+    institution_name: str
+    date: str
+    posted_date: str | None
+    merchant_name: str
+    raw_description: str
+    amount: float
+    payment_channel: str
+    bank_category_code: str
+    bank_category_label: str
+    category_id: str
+    category_name: str
+    category_color: str
+    category_confidence: int
+    rejected_category_ids: list[str]
+    user_note: str
+    is_pending: bool
+    is_transfer: bool
+
+
+class TransactionUpdate(BaseModel):
+    category_id: str | None = None
+    user_note: str | None = Field(default=None, max_length=240)
+    is_transfer: bool | None = None
+    merchant_name: str | None = Field(default=None, min_length=1, max_length=80)
+
+
+class TransactionListResponse(BaseModel):
+    items: list[TransactionOut]
+    total_count: int
+    total_spend: float
+
+
+class ReviewCardOut(BaseModel):
+    transaction: TransactionOut
+    current_category: CategoryBadge
+    next_plausible_category: CategoryBadge | None
+    remaining_candidates: int
+
+
+class ReviewQueueResponse(BaseModel):
+    items: list[ReviewCardOut]
+    total_unverified: int
+
+
+class SwipeRequest(BaseModel):
+    direction: Literal["right", "left", "down"]
+    presented_alternative_id: str | None = None
+
+
+class SwipeResponse(BaseModel):
+    transaction: TransactionOut
+    direction: Literal["right", "left", "down"]
+    assigned_category: CategoryBadge
+    confidence: int
+    rejected_category_ids: list[str]
+    cycle_reset: bool = False
+    remaining_unverified: int
+
+
+class CategorySummaryItem(BaseModel):
+    category_id: str
+    category_name: str
+    color: str
+    total: float
+    percentage: float
+    transaction_count: int
+
+
+class AccountSummaryItem(BaseModel):
+    account_id: str
+    account_name: str
+    account_mask: str
+    account_type: Literal["credit", "depository"]
+    institution_name: str
+    total: float
+    percentage: float
+    transaction_count: int
+
+
+class MonthlyTrendItem(BaseModel):
+    month: str          # YYYY-MM
+    label: str          # e.g. "Dec"
+    total: float
+    credit_total: float
+    checking_total: float
+
+
+class SummaryResponse(BaseModel):
+    period: str
+    start_date: str
+    end_date: str
+    total_spend: float
+    previous_period_spend: float
+    delta_percent: float | None
+    credit_card_spend: float
+    checking_spend: float
+    transaction_count: int
+    linked_account_count: int
+    by_category: list[CategorySummaryItem]
+    by_account: list[AccountSummaryItem]
+    monthly_trend: list[MonthlyTrendItem]
