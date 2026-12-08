@@ -22,6 +22,7 @@ export function DonutChart({
   const circumference = 2 * Math.PI * radius;
 
   const activeItem = items.find((i) => i.category_id === activeCategoryId) ?? null;
+  const sliceTotal = items.reduce((sum, item) => sum + Math.max(0, item.total), 0);
 
   let cumulativeFraction = 0;
 
@@ -42,9 +43,9 @@ export function DonutChart({
           stroke="var(--bg-subtle)"
           strokeWidth={strokeWidth}
         />
-        {total > 0 &&
+        {sliceTotal > 0 &&
           items.map((item) => {
-            const fraction = item.total / total;
+            const fraction = Math.max(0, item.total) / sliceTotal;
             const gap = items.length > 1 ? 2.5 : 0;
             const segLen = Math.max(0, fraction * circumference - gap);
             const dashArray = `${segLen} ${circumference - segLen}`;
