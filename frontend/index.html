@@ -11,13 +11,30 @@
       name="description"
       content="Mobile-first personal spending tracker for credit cards and checking accounts with category summaries."
     />
-    <meta name="theme-color" content="#0F766E" />
+    <meta name="theme-color" content="#f8fafc" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="SpendLedger" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" type="image/jpeg" href="/icons/app-icon.jpg" />
     <link rel="apple-touch-icon" href="/icons/app-icon.jpg" />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('spendledger_theme');
+          var dark =
+            saved === 'dark' ||
+            (saved !== 'light' &&
+              window.matchMedia &&
+              window.matchMedia('(prefers-color-scheme: dark)').matches);
+          var t = dark ? 'dark' : 'light';
+          document.documentElement.dataset.theme = t;
+          document.documentElement.style.colorScheme = t;
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', dark ? '#09090b' : '#f8fafc');
+        } catch (e) {}
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link

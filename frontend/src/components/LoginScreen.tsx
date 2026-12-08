@@ -1,15 +1,25 @@
-import { AlertTriangle, Eye, EyeOff, KeyRound, Lock, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, Eye, EyeOff, KeyRound, Lock, Moon, ShieldCheck, Sun } from 'lucide-react';
 import { type FormEvent, useState } from 'react';
 import { api } from '../api/client';
+import type { ResolvedTheme } from '../hooks/useTheme';
 import type { AuthStatus } from '../types/finance';
+import { BrandLogo } from './BrandLogo';
 
 interface LoginScreenProps {
   authStatus: AuthStatus;
   notice?: string | null;
+  theme: ResolvedTheme;
+  onToggleTheme: () => void;
   onAuthenticated: (status: AuthStatus) => void;
 }
 
-export function LoginScreen({ authStatus, notice, onAuthenticated }: LoginScreenProps) {
+export function LoginScreen({
+  authStatus,
+  notice,
+  theme,
+  onToggleTheme,
+  onAuthenticated,
+}: LoginScreenProps) {
   const isTokenMode = authStatus.auth_mode !== 'password';
 
   const [token, setToken] = useState('');
@@ -50,12 +60,22 @@ export function LoginScreen({ authStatus, notice, onAuthenticated }: LoginScreen
   return (
     <div className="auth-shell">
       <div className="auth-card">
-        <div className="auth-brand">
-          <img src="/icons/app-icon.jpg" alt="" className="auth-brand-icon" />
-          <div>
-            <h1 className="auth-title">SpendLedger</h1>
-            <p className="auth-subtitle">Private personal spending ledger</p>
+        <div className="auth-brand-row">
+          <div className="auth-brand">
+            <BrandLogo size={42} />
+            <div>
+              <h1 className="auth-title">SpendLedger</h1>
+              <p className="auth-subtitle">Private personal spending ledger</p>
+            </div>
           </div>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+            onClick={onToggleTheme}
+          >
+            {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
+          </button>
         </div>
 
         {authStatus.misconfigured ? (

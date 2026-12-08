@@ -3,13 +3,17 @@ import {
   Layers,
   LayoutGrid,
   LogOut,
+  Moon,
   Plus,
   ReceiptText,
   RefreshCw,
+  Sun,
   Tag,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
+import type { ResolvedTheme } from '../hooks/useTheme';
 import type { AppConfigStatus } from '../types/finance';
+import { BrandLogo } from './BrandLogo';
 
 export type NavTab = 'overview' | 'review' | 'expenses' | 'accounts' | 'categories';
 
@@ -21,6 +25,8 @@ interface NavShellProps {
   unverifiedCount: number;
   syncing: boolean;
   authEnabled?: boolean;
+  theme: ResolvedTheme;
+  onToggleTheme: () => void;
   onSyncAll: () => void;
   onOpenLinkModal: () => void;
   onSignOut?: () => void;
@@ -43,6 +49,8 @@ export function NavShell({
   unverifiedCount,
   syncing,
   authEnabled = false,
+  theme,
+  onToggleTheme,
   onSyncAll,
   onOpenLinkModal,
   onSignOut,
@@ -52,19 +60,33 @@ export function NavShell({
     ? configStatus.plaid_env === 'production'
       ? 'Plaid Live'
       : 'Plaid Sandbox'
-    : 'Fake Data Mode';
+    : 'Demo Mode';
+
+  const nextThemeLabel = theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode';
 
   return (
     <div className="app-shell">
       {/* Desktop Sidebar */}
       <aside className="sidebar" aria-label="Primary Navigation">
         <div>
-          <div className="brand-mark">
-            <img src="/icons/app-icon.jpg" alt="" className="brand-icon" />
-            <div>
-              <div className="brand-name">SpendLedger</div>
-              <span className="demo-chip">{modeLabel}</span>
+          <div className="sidebar-brand-row">
+            <div className="brand-mark">
+              <BrandLogo size={34} />
+              <div>
+                <div className="brand-name">SpendLedger</div>
+                <span className="demo-chip">{modeLabel}</span>
+              </div>
             </div>
+            <button
+              id="desktop-theme-btn"
+              type="button"
+              className="icon-btn"
+              aria-label={nextThemeLabel}
+              title={nextThemeLabel}
+              onClick={onToggleTheme}
+            >
+              {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
+            </button>
           </div>
 
           <nav className="sidebar-nav">
@@ -127,20 +149,31 @@ export function NavShell({
       {/* Mobile Top Header */}
       <header className="mobile-header">
         <div className="brand-mark">
-          <img src="/icons/app-icon.jpg" alt="" className="brand-icon" />
+          <BrandLogo size={32} />
           <span className="brand-name">SpendLedger</span>
         </div>
         <div className="header-actions">
+          <button
+            id="mobile-theme-btn"
+            type="button"
+            className="icon-btn"
+            aria-label={nextThemeLabel}
+            title={nextThemeLabel}
+            onClick={onToggleTheme}
+          >
+            {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
+          </button>
           {linkedCount > 0 && (
             <button
               id="mobile-sync-btn"
               type="button"
               className="icon-btn"
               aria-label="Sync accounts"
+              title="Sync accounts"
               onClick={onSyncAll}
               disabled={syncing}
             >
-              <RefreshCw size={16} className={syncing ? 'spin' : ''} />
+              <RefreshCw size={15} className={syncing ? 'spin' : ''} />
             </button>
           )}
           <button
@@ -149,8 +182,8 @@ export function NavShell({
             className="btn btn-primary btn-sm"
             onClick={onOpenLinkModal}
           >
-            <Plus size={15} />
-            Link Bank
+            <Plus size={14} />
+            Link
           </button>
           {authEnabled && onSignOut && (
             <button
@@ -161,7 +194,7 @@ export function NavShell({
               title="Sign out"
               onClick={onSignOut}
             >
-              <LogOut size={16} />
+              <LogOut size={15} />
             </button>
           )}
         </div>
@@ -181,9 +214,11 @@ export function NavShell({
             onClick={() => onChangeTab(id)}
           >
             <span className="bottom-nav-icon-wrap">
-              <Icon size={19} strokeWidth={activeTab === id ? 2.2 : 1.8} />
+              <Icon size={19} strokeWidth={activeTab === id ? 2.2 : 1.85} />
               {id === 'review' && unverifiedCount > 0 && (
-                <span className="bottom-nav-dot" aria-hidden="true" />
+                <span className="bottom-nav-badge tabular" aria-hidden="true">
+                  {unverifiedCount > 99 ? '99+' : unverifiedCount}
+                </span>
               )}
             </span>
             <span>{label}</span>

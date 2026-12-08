@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, UNAUTHORIZED_EVENT } from './api/client';
+import { BrandLogo } from './components/BrandLogo';
 import { LinkBankModal } from './components/LinkBankModal';
 import { LoginScreen } from './components/LoginScreen';
 import { NavShell, type NavTab } from './components/NavShell';
+import { useTheme } from './hooks/useTheme';
 import { AccountsPage } from './pages/AccountsPage';
 import { CategoriesPage } from './pages/CategoriesPage';
 import { ExpensesPage } from './pages/ExpensesPage';
@@ -23,6 +25,7 @@ import type {
 } from './types/finance';
 
 export default function App() {
+  const { theme, toggleTheme } = useTheme();
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
@@ -286,7 +289,7 @@ export default function App() {
     return (
       <div className="auth-shell">
         <div className="auth-loading">
-          <img src="/icons/app-icon.jpg" alt="" className="auth-brand-icon" />
+          <BrandLogo size={42} />
           <span className="muted">Checking session…</span>
         </div>
       </div>
@@ -298,6 +301,8 @@ export default function App() {
       <LoginScreen
         authStatus={authStatus}
         notice={authNotice}
+        theme={theme}
+        onToggleTheme={toggleTheme}
         onAuthenticated={(next) => {
           setAuthNotice(null);
           setAuthStatus(next);
@@ -325,6 +330,8 @@ export default function App() {
         unverifiedCount={unverifiedCount}
         syncing={syncing}
         authEnabled={authStatus.auth_enabled}
+        theme={theme}
+        onToggleTheme={toggleTheme}
         onSyncAll={handleSyncAll}
         onOpenLinkModal={openNewLinkModal}
         onSignOut={handleSignOut}
