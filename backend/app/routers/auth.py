@@ -18,18 +18,20 @@ router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 def _misconfigured_message() -> str:
     return (
-        "Authentication password is required in production mode. "
-        "Set SPENDING_AUTH_PASSWORD_HASH in your environment variables."
+        "An access token is required in production mode. "
+        "Set SPENDING_ACCESS_TOKEN_HASH (or SPENDING_ACCESS_TOKEN) in your environment variables."
     )
 
 
 @router.get("/status", response_model=AuthStatusResponse)
 def get_auth_status(request: Request):
+    mode = "password" if settings.auth_mode == "password" else "token"
     if settings.auth_misconfigured:
         return AuthStatusResponse(
             auth_enabled=True,
             authenticated=False,
-            username_required=bool(settings.auth_username.strip()),
+            auth_mode=mode,  # type: ignore[arg-type]
+            username_required=mode == "password" and bool(settings.auth_username.strip()),
             misconfigured=True,
             message=_misconfigured_message(),
         )
@@ -38,6 +40,7 @@ def get_auth_status(request: Request):
         return AuthStatusResponse(
             auth_enabled=False,
             authenticated=True,
+            auth_mode=mode,  # type: ignore[arg-type]
             username_required=False,
             misconfigured=False,
         )
@@ -46,7 +49,8 @@ def get_auth_status(request: Request):
     return AuthStatusResponse(
         auth_enabled=True,
         authenticated=session is not None,
-        username_required=bool(settings.auth_username.strip()),
+        auth_mode=mode,  # type: ignore[arg-type]
+        username_required=mode == "password" and bool(settings.auth_username.strip()),
         misconfigured=False,
         username=str(session.get("sub", "")) if session else "",
     )
@@ -54,6 +58,7 @@ def get_auth_status(request: Request):
 
 @router.post("/login", response_model=AuthStatusResponse)
 def login(payload: AuthLoginRequest, request: Request, response: Response):
+    mode = "password" if settings.auth_mode == "password" else "token"
     if settings.auth_misconfigured:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -64,6 +69,7 @@ def login(payload: AuthLoginRequest, request: Request, response: Response):
         return AuthStatusResponse(
             auth_enabled=False,
             authenticated=True,
+            auth_mode=mode,  # type: ignore[arg-type]
             username_required=False,
         )
 
@@ -76,23 +82,33 @@ def login(payload: AuthLoginRequest, request: Request, response: Response):
             headers={"Retry-After": str(retry_after)},
         )
 
-    if not verify_credentials(payload.username, payload.password):
+    if not verify_credentials(
+        token=payload.token,
+        username=payload.username,
+        password=payload.password,
+    ):
         login_rate_limiter.record_failure(client_ip)
-        # Small constant delay slows automated password guessing.
+        # Small constant delay slows automated guessing.
         time.sleep(0.25)
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid password." if not settings.auth_username.strip() else "Invalid username or password.",
+        detail = (
+            "Invalid access token."
+            if mode == "token"
+            else (
+                "Invalid username or password."
+                if settings.auth_username.strip()
+                else "Invalid password."
+            )
         )
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=detail)
 
     login_rate_limiter.record_success(client_ip)
     user_label = payload.username.strip() or settings.auth_username.strip() or "owner"
-    token = create_session_token(user_label)
+    session_token = create_session_token(user_label)
     max_age = max(1, settings.session_max_age_days) * 86400
 
     response.set_cookie(
         key=SESSION_COOKIE_NAME,
-        value=token,
+        value=session_token,
         max_age=max_age,
         httponly=True,
         samesite="lax",
@@ -103,13 +119,15 @@ def login(payload: AuthLoginRequest, request: Request, response: Response):
     return AuthStatusResponse(
         auth_enabled=True,
         authenticated=True,
-        username_required=bool(settings.auth_username.strip()),
+        auth_mode=mode,  # type: ignore[arg-type]
+        username_required=mode == "password" and bool(settings.auth_username.strip()),
         username=user_label,
     )
 
 
 @router.post("/logout", response_model=AuthStatusResponse)
 def logout(request: Request, response: Response):
+    mode = "password" if settings.auth_mode == "password" else "token"
     response.delete_cookie(
         key=SESSION_COOKIE_NAME,
         path="/",
@@ -120,6 +138,7 @@ def logout(request: Request, response: Response):
     return AuthStatusResponse(
         auth_enabled=settings.auth_enabled,
         authenticated=not settings.auth_enabled,
-        username_required=bool(settings.auth_username.strip()),
+        auth_mode=mode,  # type: ignore[arg-type]
+        username_required=mode == "password" and bool(settings.auth_username.strip()),
         misconfigured=settings.auth_misconfigured,
     )

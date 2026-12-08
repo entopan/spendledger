@@ -84,15 +84,35 @@ def verify_scrypt_hash(plaintext: str, encoded: str) -> bool:
         return False
 
 
-def verify_credentials(username: str, password: str) -> bool:
-    """Validate single-user password (and optional username) in constant time."""
+def generate_access_token() -> str:
+    """Generate a high-entropy SpendLedger access token (`sl_...`)."""
+    return f"sl_{secrets.token_urlsafe(32)}"
+
+
+def _timing_safe_eq(a: str, b: str) -> bool:
+    da = hashlib.sha256(a.encode("utf-8")).digest()
+    db = hashlib.sha256(b.encode("utf-8")).digest()
+    return hmac.compare_digest(da, db)
+
+
+def verify_credentials(token: str = "", username: str = "", password: str = "") -> bool:
+    """Validate access token (primary) or optional user/password credentials in constant time."""
+    supplied_secret = (token or password).strip()
+    if not supplied_secret:
+        return False
+
+    # 1. Access token mode (primary)
+    if settings.access_token_hash.strip():
+        return verify_scrypt_hash(supplied_secret, settings.access_token_hash)
+    if settings.access_token.strip():
+        return _timing_safe_eq(supplied_secret, settings.access_token.strip())
+
+    # 2. Password mode (backward-compatible / future user+password support)
     pw_ok = False
     if settings.auth_password_hash.strip():
-        pw_ok = verify_scrypt_hash(password, settings.auth_password_hash)
+        pw_ok = verify_scrypt_hash(supplied_secret, settings.auth_password_hash)
     elif settings.auth_password.strip():
-        given = hashlib.sha256(password.encode("utf-8")).digest()
-        expected = hashlib.sha256(settings.auth_password.encode("utf-8")).digest()
-        pw_ok = hmac.compare_digest(given, expected)
+        pw_ok = _timing_safe_eq(supplied_secret, settings.auth_password.strip())
 
     expected_user = settings.auth_username.strip().lower()
     if expected_user:
@@ -104,8 +124,16 @@ def verify_credentials(username: str, password: str) -> bool:
 
 
 def credential_fingerprint() -> str:
-    """Short fingerprint of active credentials so rotating the password invalidates old cookies."""
-    material = f"{settings.auth_username.strip().lower()}|{settings.auth_password_hash.strip()}|{settings.auth_password.strip()}"
+    """Short fingerprint of active credentials so rotating the token invalidates old cookies."""
+    material = "|".join(
+        [
+            settings.access_token_hash.strip(),
+            settings.access_token.strip(),
+            settings.auth_username.strip().lower(),
+            settings.auth_password_hash.strip(),
+            settings.auth_password.strip(),
+        ]
+    )
     return hashlib.sha256(material.encode("utf-8")).hexdigest()[:16]
 
 
@@ -285,8 +313,8 @@ def require_auth(request: Request) -> dict | None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=(
-                "Authentication is required in production mode. "
-                "Set SPENDING_AUTH_PASSWORD_HASH before starting the server."
+                "An access token is required in production mode. "
+                "Set SPENDING_ACCESS_TOKEN_HASH (or SPENDING_ACCESS_TOKEN) before starting the server."
             ),
         )
     if not settings.auth_enabled:
@@ -297,7 +325,7 @@ def require_auth(request: Request) -> dict | None:
     if not session:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication required. Please sign in.",
+            detail="Authentication required. Please unlock with your access token.",
         )
     return session
 
@@ -305,20 +333,39 @@ def require_auth(request: Request) -> dict | None:
 def _cli() -> None:
     parser = argparse.ArgumentParser(
         prog="python -m app.security",
-        description="Generate SpendLedger password hashes and deployment secrets.",
+        description="Generate SpendLedger access tokens, password hashes, and deployment secrets.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_hash = sub.add_parser("hash-password", help="Generate a scrypt password hash.")
-    p_hash.add_argument("--password", help="Password to hash (omit to prompt securely).")
+    p_tok = sub.add_parser(
+        "generate-token-env",
+        help="Generate a random access token and ready-to-paste Railway / Docker environment variables.",
+    )
+    p_tok.add_argument("--token", help="Optional custom access token (omit to auto-generate).")
+
+    p_hash = sub.add_parser("hash-password", help="Generate a scrypt password/token hash.")
+    p_hash.add_argument("--password", help="Secret to hash (omit to prompt securely).")
 
     p_env = sub.add_parser(
         "generate-env",
-        help="Generate ready-to-paste Railway / Docker auth & encryption environment variables.",
+        help="Generate password-mode Railway / Docker auth & encryption environment variables.",
     )
     p_env.add_argument("--password", help="Password to hash (omit to prompt securely).")
 
     args = parser.parse_args()
+    if args.command == "generate-token-env":
+        raw_token = args.token.strip() if args.token else generate_access_token()
+        token_hash = hash_password(raw_token)
+        print(f"# Save this personal access token in your password manager (paste into SpendLedger login):")
+        print(f"ACCESS_TOKEN={raw_token}")
+        print()
+        print("# Paste these variables into Railway -> Variables:")
+        print("SPENDING_AUTH_REQUIRED=true")
+        print(f"SPENDING_ACCESS_TOKEN_HASH={token_hash}")
+        print(f"SPENDING_SESSION_SECRET={secrets.token_urlsafe(48)}")
+        print(f"SPENDING_ENCRYPTION_KEY={Fernet.generate_key().decode('ascii')}")
+        return
+
     pw = args.password
     if not pw:
         pw = getpass.getpass("Enter SpendLedger password: ")
@@ -327,7 +374,7 @@ def _cli() -> None:
             print("Error: passwords do not match.", file=sys.stderr)
             sys.exit(1)
     if len(pw) < 8:
-        print("Warning: consider using a password of at least 12 characters.", file=sys.stderr)
+        print("Warning: consider using a secret of at least 12 characters.", file=sys.stderr)
 
     pw_hash = hash_password(pw)
     if args.command == "hash-password":

@@ -53,6 +53,12 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 export const api = {
   getAuthStatus: () => request<AuthStatus>('/api/auth/status'),
 
+  loginWithToken: (token: string) =>
+    request<AuthStatus>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    }),
+
   login: (username: string, password: string) =>
     request<AuthStatus>('/api/auth/login', {
       method: 'POST',

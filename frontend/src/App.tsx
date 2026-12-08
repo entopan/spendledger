@@ -73,6 +73,7 @@ export default function App() {
           setAuthStatus({
             auth_enabled: true,
             authenticated: false,
+            auth_mode: 'token',
             username_required: false,
             misconfigured: false,
             message: '',
@@ -91,10 +92,11 @@ export default function App() {
   useEffect(() => {
     const handleUnauthorized = () => {
       clearPrivateState();
-      setAuthNotice('Your session expired. Please sign in again.');
+      setAuthNotice('Your session expired. Please unlock again.');
       setAuthStatus((prev) => ({
         auth_enabled: true,
         authenticated: false,
+        auth_mode: prev?.auth_mode ?? 'token',
         username_required: prev?.username_required ?? false,
         misconfigured: false,
         message: '',

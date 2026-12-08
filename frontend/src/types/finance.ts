@@ -5,6 +5,7 @@ export type SwipeDirection = 'right' | 'left' | 'down';
 export interface AuthStatus {
   auth_enabled: boolean;
   authenticated: boolean;
+  auth_mode: 'token' | 'password';
   username_required: boolean;
   misconfigured: boolean;
   message: string;

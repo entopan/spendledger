@@ -1,4 +1,4 @@
-import { AlertTriangle, Eye, EyeOff, Lock, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, Eye, EyeOff, KeyRound, Lock, ShieldCheck } from 'lucide-react';
 import { type FormEvent, useState } from 'react';
 import { api } from '../api/client';
 import type { AuthStatus } from '../types/finance';
@@ -10,26 +10,38 @@ interface LoginScreenProps {
 }
 
 export function LoginScreen({ authStatus, notice, onAuthenticated }: LoginScreenProps) {
+  const isTokenMode = authStatus.auth_mode !== 'password';
+
+  const [token, setToken] = useState('');
   const [username, setUsername] = useState(authStatus.username_required ? '' : 'owner');
   const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
+  const [showSecret, setShowSecret] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!password) {
+    if (isTokenMode) {
+      if (!token.trim()) {
+        setError('Please enter your access token.');
+        return;
+      }
+    } else if (!password) {
       setError('Please enter your password.');
       return;
     }
+
     setSubmitting(true);
     setError(null);
     try {
-      const next = await api.login(username.trim(), password);
+      const next = isTokenMode
+        ? await api.loginWithToken(token.trim())
+        : await api.login(username.trim(), password);
+      setToken('');
       setPassword('');
       onAuthenticated(next);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Sign-in failed.');
+      setError(err instanceof Error ? err.message : 'Unlock failed.');
     } finally {
       setSubmitting(false);
     }
@@ -50,7 +62,7 @@ export function LoginScreen({ authStatus, notice, onAuthenticated }: LoginScreen
           <div className="auth-error" role="alert">
             <AlertTriangle size={18} style={{ flexShrink: 0, marginTop: 2 }} />
             <div>
-              <strong>Server password not configured</strong>
+              <strong>Server access token not configured</strong>
               <p style={{ margin: '4px 0 0' }}>{authStatus.message}</p>
             </div>
           </div>
@@ -69,53 +81,90 @@ export function LoginScreen({ authStatus, notice, onAuthenticated }: LoginScreen
               </div>
             )}
 
-            <div className="auth-field">
-              <label htmlFor="auth-username" className="auth-label">
-                {authStatus.username_required ? 'Username' : 'Account (for Keychain / Face ID)'}
-              </label>
-              <input
-                id="auth-username"
-                name="username"
-                type="text"
-                className="input"
-                autoComplete="username"
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                placeholder={authStatus.username_required ? 'Enter your username' : 'owner'}
-                required={authStatus.username_required}
-              />
-            </div>
-
-            <div className="auth-field">
-              <label htmlFor="auth-password" className="auth-label">
-                Password
-              </label>
-              <div className="auth-password-wrap">
-                <input
-                  id="auth-password"
-                  name="password"
-                  type={showPassword ? 'text' : 'password'}
-                  className="input auth-password-input"
-                  autoComplete="current-password"
-                  autoFocus
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Enter your password"
-                  required
-                />
-                <button
-                  type="button"
-                  className="auth-toggle-btn"
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  onClick={() => setShowPassword((v) => !v)}
-                >
-                  {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-                </button>
+            {isTokenMode ? (
+              <div className="auth-field">
+                <label htmlFor="auth-token" className="auth-label">
+                  Access Token
+                </label>
+                <div className="auth-password-wrap">
+                  <input
+                    id="auth-token"
+                    name="token"
+                    type={showSecret ? 'text' : 'password'}
+                    className="input auth-password-input"
+                    autoComplete="current-password"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    autoFocus
+                    value={token}
+                    onChange={(e) => setToken(e.target.value)}
+                    placeholder="Paste your access token (sl_…)"
+                    required
+                  />
+                  <button
+                    type="button"
+                    className="auth-toggle-btn"
+                    aria-label={showSecret ? 'Hide access token' : 'Show access token'}
+                    onClick={() => setShowSecret((v) => !v)}
+                  >
+                    {showSecret ? <EyeOff size={16} /> : <Eye size={16} />}
+                  </button>
+                </div>
               </div>
-            </div>
+            ) : (
+              <>
+                <div className="auth-field">
+                  <label htmlFor="auth-username" className="auth-label">
+                    {authStatus.username_required
+                      ? 'Username'
+                      : 'Account (for Keychain / Face ID)'}
+                  </label>
+                  <input
+                    id="auth-username"
+                    name="username"
+                    type="text"
+                    className="input"
+                    autoComplete="username"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    placeholder={authStatus.username_required ? 'Enter your username' : 'owner'}
+                    required={authStatus.username_required}
+                  />
+                </div>
+
+                <div className="auth-field">
+                  <label htmlFor="auth-password" className="auth-label">
+                    Password
+                  </label>
+                  <div className="auth-password-wrap">
+                    <input
+                      id="auth-password"
+                      name="password"
+                      type={showSecret ? 'text' : 'password'}
+                      className="input auth-password-input"
+                      autoComplete="current-password"
+                      autoFocus
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Enter your password"
+                      required
+                    />
+                    <button
+                      type="button"
+                      className="auth-toggle-btn"
+                      aria-label={showSecret ? 'Hide password' : 'Show password'}
+                      onClick={() => setShowSecret((v) => !v)}
+                    >
+                      {showSecret ? <EyeOff size={16} /> : <Eye size={16} />}
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
 
             <button
               id="auth-submit-btn"
@@ -123,15 +172,16 @@ export function LoginScreen({ authStatus, notice, onAuthenticated }: LoginScreen
               className="btn btn-primary auth-submit"
               disabled={submitting}
             >
-              <Lock size={15} />
+              {isTokenMode ? <KeyRound size={15} /> : <Lock size={15} />}
               {submitting ? 'Unlocking…' : 'Unlock SpendLedger'}
             </button>
 
             <p className="auth-tip">
               <ShieldCheck size={14} style={{ flexShrink: 0 }} />
               <span>
-                Save in iCloud Keychain to unlock with Face ID on iPhone. Sessions stay signed in
-                for 30 days.
+                {isTokenMode
+                  ? 'Enter your access token once — your device stays signed in for 30 days. Save in iCloud Keychain for Face ID autofill.'
+                  : 'Save in iCloud Keychain to unlock with Face ID on iPhone. Sessions stay signed in for 30 days.'}
               </span>
             </p>
           </form>

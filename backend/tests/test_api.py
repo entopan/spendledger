@@ -8,13 +8,15 @@ from app.database import get_db, init_db
 from app.main import app
 from app.providers.plaid_live import PlaidLiveProvider
 from app.routers import accounts as accounts_router
-from app.security import ENCRYPTED_PREFIX, hash_password, login_rate_limiter
+from app.security import ENCRYPTED_PREFIX, generate_access_token, hash_password, login_rate_limiter
 
 
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
     db_file = tmp_path / "test_spending.db"
     monkeypatch.setattr(settings, "db_path", str(db_file))
+    monkeypatch.setattr(settings, "access_token_hash", "")
+    monkeypatch.setattr(settings, "access_token", "")
     monkeypatch.setattr(settings, "auth_username", "")
     monkeypatch.setattr(settings, "auth_password_hash", "")
     monkeypatch.setattr(settings, "auth_password", "")
@@ -550,3 +552,44 @@ def test_auth_optional_username_rate_limiting_and_fail_closed_production(
     assert ok.status_code == 200
     assert ok.json()["authenticated"] is True
     assert client.get("/api/accounts").status_code == 200
+
+
+def test_access_token_auth_login_cookie_rotation_and_logout(
+    client: TestClient, monkeypatch
+):
+    token = generate_access_token()
+    assert token.startswith("sl_")
+    monkeypatch.setattr(settings, "access_token_hash", hash_password(token))
+
+    status_res = client.get("/api/auth/status").json()
+    assert status_res["auth_enabled"] is True
+    assert status_res["authenticated"] is False
+    assert status_res["auth_mode"] == "token"
+    assert status_res["username_required"] is False
+
+    # Protected routes reject unauthenticated access
+    assert client.get("/api/accounts").status_code == 401
+
+    # Wrong token fails with specific message
+    bad = client.post("/api/auth/login", json={"token": "sl_wrong_token"})
+    assert bad.status_code == 401
+    assert bad.json()["detail"] == "Invalid access token."
+
+    # Valid token sets HttpOnly cookie and unlocks protected endpoints
+    good = client.post("/api/auth/login", json={"token": token})
+    assert good.status_code == 200
+    assert good.json()["authenticated"] is True
+    assert good.json()["auth_mode"] == "token"
+    assert client.get("/api/accounts").status_code == 200
+    assert client.get("/api/summary?period=this_month").status_code == 200
+
+    # Rotating the access token immediately invalidates the old session cookie
+    next_token = generate_access_token()
+    monkeypatch.setattr(settings, "access_token_hash", hash_password(next_token))
+    assert client.get("/api/accounts").status_code == 401
+
+    # Unlocking with rotated token succeeds; logout locks again
+    assert client.post("/api/auth/login", json={"token": next_token}).status_code == 200
+    assert client.get("/api/accounts").status_code == 200
+    assert client.post("/api/auth/logout").json()["authenticated"] is False
+    assert client.get("/api/accounts").status_code == 401

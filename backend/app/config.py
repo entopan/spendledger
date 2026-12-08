@@ -16,11 +16,13 @@ class Settings(BaseSettings):
     plaid_env: str = "sandbox"  # "sandbox" | "production"
     plaid_days_requested: int = 730
 
-    # Single-user authentication & session security
-    auth_username: str = ""  # Optional; if set, login must match this username
-    auth_password_hash: str = ""  # Recommended: scrypt$... hash from `python -m app.security hash-password`
-    auth_password: str = ""  # Optional plaintext password for quick local dev
-    auth_required: bool = False  # Set true in cloud hosting to fail closed if no password is configured
+    # Single-user access token authentication (and future user/password support)
+    access_token_hash: str = ""  # Recommended: scrypt$... hash from `python -m app.security generate-token-env`
+    access_token: str = ""  # Optional plaintext access token fallback
+    auth_username: str = ""  # Optional; for future user/password mode
+    auth_password_hash: str = ""  # Optional legacy/future password hash
+    auth_password: str = ""  # Optional legacy/future plaintext password
+    auth_required: bool = False  # Set true in cloud hosting to fail closed if no token is configured
     session_secret: str = ""  # HMAC signing secret for session cookies
     session_max_age_days: int = 30
     cookie_secure: str = "auto"  # "auto" | "true" | "false"
@@ -46,8 +48,21 @@ class Settings(BaseSettings):
         return "plaid" if self.plaid_configured else "mock"
 
     @property
-    def password_configured(self) -> bool:
-        return bool(self.auth_password_hash.strip() or self.auth_password.strip())
+    def auth_secret_configured(self) -> bool:
+        return bool(
+            self.access_token_hash.strip()
+            or self.access_token.strip()
+            or self.auth_password_hash.strip()
+            or self.auth_password.strip()
+        )
+
+    @property
+    def auth_mode(self) -> str:
+        if self.access_token_hash.strip() or self.access_token.strip():
+            return "token"
+        if self.auth_password_hash.strip() or self.auth_password.strip():
+            return "password"
+        return "token"
 
     @property
     def auth_enforced(self) -> bool:
@@ -55,11 +70,11 @@ class Settings(BaseSettings):
 
     @property
     def auth_enabled(self) -> bool:
-        return self.password_configured or self.auth_enforced
+        return self.auth_secret_configured or self.auth_enforced
 
     @property
     def auth_misconfigured(self) -> bool:
-        return self.auth_enforced and not self.password_configured
+        return self.auth_enforced and not self.auth_secret_configured
 
 
 settings = Settings()

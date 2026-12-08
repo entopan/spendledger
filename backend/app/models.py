@@ -3,14 +3,16 @@ from pydantic import BaseModel, Field
 
 
 class AuthLoginRequest(BaseModel):
+    token: str = ""
     username: str = ""
-    password: str = Field(min_length=1)
+    password: str = ""
 
 
 class AuthStatusResponse(BaseModel):
     auth_enabled: bool
     authenticated: bool
-    username_required: bool
+    auth_mode: Literal["token", "password"] = "token"
+    username_required: bool = False
     misconfigured: bool = False
     message: str = ""
     username: str = ""
