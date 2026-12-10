@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Plus, ReceiptText, Search, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Loader2, Plus, ReceiptText, RefreshCw, Search, X } from 'lucide-react';
 import { api, formatCurrency, formatFullDateHeader } from '../api/client';
 import { TransactionSheet } from '../components/TransactionSheet';
 import type {
@@ -7,7 +7,6 @@ import type {
   Category,
   Institution,
   Transaction,
-  TransactionListResponse,
 } from '../types/finance';
 
 interface ExpensesPageProps {
@@ -16,10 +15,13 @@ interface ExpensesPageProps {
   initialCategoryId: string;
   initialAccountId: string;
   refreshKey: number;
+  syncing?: boolean;
   onClearExternalFilters: () => void;
   onDataMutated: () => void;
   onOpenLinkModal: () => void;
 }
+
+const PAGE_SIZE = 30;
 
 const CHANNEL_LABELS: Record<string, string> = {
   zelle: 'Zelle',
@@ -35,6 +37,7 @@ export function ExpensesPage({
   initialCategoryId,
   initialAccountId,
   refreshKey,
+  syncing = false,
   onClearExternalFilters,
   onDataMutated,
   onOpenLinkModal,
@@ -44,11 +47,27 @@ export function ExpensesPage({
   const [categoryId, setCategoryId] = useState(initialCategoryId);
   const [channel, setChannel] = useState('');
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [includeTransfers, setIncludeTransfers] = useState(false);
 
-  const [data, setData] = useState<TransactionListResponse | null>(null);
+  const [items, setItems] = useState<Transaction[]>([]);
+  const [totalCount, setTotalCount] = useState(0);
+  const [totalSpend, setTotalSpend] = useState(0);
+  const [hasLoaded, setHasLoaded] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [nextOffset, setNextOffset] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [retryKey, setRetryKey] = useState(0);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
+
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const requestSeqRef = useRef(0);
+  const loadingMoreRef = useRef(false);
+  const loadedCountRef = useRef(0);
+  const hasLoadedRef = useRef(false);
+  const prevFilterKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     setCategoryId(initialCategoryId);
@@ -58,44 +77,152 @@ export function ExpensesPage({
     setAccountId(initialAccountId);
   }, [initialAccountId]);
 
+  useEffect(() => {
+    if (!search.trim()) {
+      setDebouncedSearch('');
+      return;
+    }
+    const timer = window.setTimeout(() => setDebouncedSearch(search), 180);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
   const allAccounts = useMemo(
     () => institutions.flatMap((i) => i.accounts),
     [institutions]
   );
 
+  const activeFilters = useMemo(
+    () => ({
+      account_type: accountType === 'all' ? undefined : accountType,
+      account_id: accountId || undefined,
+      category_id: categoryId || undefined,
+      payment_channel: channel || undefined,
+      search: debouncedSearch.trim() || undefined,
+      include_transfers: includeTransfers,
+    }),
+    [accountType, accountId, categoryId, channel, debouncedSearch, includeTransfers]
+  );
+
+  const filterKey = useMemo(() => JSON.stringify(activeFilters), [activeFilters]);
+
   useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
+    const seq = ++requestSeqRef.current;
+    loadingMoreRef.current = false;
+    setLoadingMore(false);
+    setLoadError(null);
+
+    const filtersChanged = prevFilterKeyRef.current !== filterKey;
+    prevFilterKeyRef.current = filterKey;
+
+    const isRefreshInPlace = !filtersChanged && hasLoadedRef.current;
+    const fetchLimit = isRefreshInPlace
+      ? Math.min(500, Math.max(PAGE_SIZE, loadedCountRef.current))
+      : PAGE_SIZE;
+
+    if (!isRefreshInPlace) {
+      setLoading(true);
+    }
+
     api
       .getTransactions({
-        account_type: accountType === 'all' ? undefined : accountType,
-        account_id: accountId || undefined,
-        category_id: categoryId || undefined,
-        payment_channel: channel || undefined,
-        search: search || undefined,
-        include_transfers: includeTransfers,
+        ...activeFilters,
+        limit: fetchLimit,
+        offset: 0,
       })
       .then((res) => {
-        if (!cancelled) setData(res);
+        if (seq !== requestSeqRef.current) return;
+        setItems(res.items);
+        loadedCountRef.current = res.items.length;
+        setTotalCount(res.total_count);
+        setTotalSpend(res.total_spend);
+        const more = Boolean(res.has_more && res.items.length > 0);
+        setHasMore(more);
+        setNextOffset(more ? res.next_offset : null);
+        hasLoadedRef.current = true;
+        setHasLoaded(true);
+      })
+      .catch((err) => {
+        if (seq !== requestSeqRef.current) return;
+        setLoadError(err instanceof Error ? err.message : 'Failed to load transactions.');
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (seq === requestSeqRef.current) {
+          setLoading(false);
+        }
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [accountType, accountId, categoryId, channel, search, includeTransfers, refreshKey]);
+  }, [activeFilters, filterKey, refreshKey, retryKey]);
+
+  const loadMore = useCallback(async () => {
+    if (!hasMore || loading || loadingMoreRef.current) return;
+    const offset = nextOffset ?? loadedCountRef.current;
+    const seq = requestSeqRef.current;
+
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
+    setLoadError(null);
+
+    try {
+      const res = await api.getTransactions({
+        ...activeFilters,
+        limit: PAGE_SIZE,
+        offset,
+      });
+      if (seq !== requestSeqRef.current) return;
+
+      setItems((prev) => {
+        const seen = new Set(prev.map((t) => t.id));
+        const merged = [...prev];
+        for (const item of res.items) {
+          if (!seen.has(item.id)) {
+            seen.add(item.id);
+            merged.push(item);
+          }
+        }
+        loadedCountRef.current = merged.length;
+        return merged;
+      });
+      setTotalCount(res.total_count);
+      setTotalSpend(res.total_spend);
+      const more = Boolean(res.has_more && res.items.length > 0);
+      setHasMore(more);
+      setNextOffset(more ? res.next_offset : null);
+    } catch (err) {
+      if (seq !== requestSeqRef.current) return;
+      setLoadError(err instanceof Error ? err.message : 'Failed to load more transactions.');
+    } finally {
+      if (seq === requestSeqRef.current) {
+        loadingMoreRef.current = false;
+        setLoadingMore(false);
+      }
+    }
+  }, [activeFilters, hasMore, loading, nextOffset]);
+
+  useEffect(() => {
+    const el = sentinelRef.current;
+    if (!el || !hasMore || loading || loadingMore || loadError) return;
+    if (typeof IntersectionObserver === 'undefined') return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          loadMore();
+        }
+      },
+      { root: null, rootMargin: '280px 0px', threshold: 0 }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasMore, loading, loadingMore, loadError, loadMore]);
 
   const groupedByDate = useMemo(() => {
-    if (!data) return [];
     const map = new Map<string, Transaction[]>();
-    for (const tx of data.items) {
+    for (const tx of items) {
       const list = map.get(tx.date) ?? [];
       list.push(tx);
       map.set(tx.date, list);
     }
     return Array.from(map.entries());
-  }, [data]);
+  }, [items]);
 
   const hasActiveFilters =
     accountType !== 'all' ||
@@ -110,6 +237,7 @@ export function ExpensesPage({
     setCategoryId('');
     setChannel('');
     setSearch('');
+    setDebouncedSearch('');
     onClearExternalFilters();
   };
 
@@ -131,12 +259,12 @@ export function ExpensesPage({
           </div>
           <h2 className="empty-title">No expenses to display yet</h2>
           <p className="empty-desc">
-            Link a fake bank account to inspect card purchases, Zelle transfers, Venmo payments, and
+            Link a bank account to inspect card purchases, Zelle transfers, Venmo payments, and
             checks.
           </p>
           <button type="button" className="btn btn-primary" onClick={onOpenLinkModal}>
             <Plus size={16} />
-            Link a Fake Bank Account
+            Link Bank Account
           </button>
         </div>
       </section>
@@ -270,14 +398,29 @@ export function ExpensesPage({
       </div>
 
       {/* Summary Strip */}
-      {data && (
+      {hasLoaded && (
         <div className="ledger-summary-strip">
-          <span>
-            Showing <strong>{data.total_count}</strong>{' '}
-            {data.total_count === 1 ? 'transaction' : 'transactions'}
+          <span className="ledger-summary-left">
+            {items.length < totalCount ? (
+              <span>
+                Showing <strong className="tabular">{items.length}</strong> of{' '}
+                <strong className="tabular">{totalCount}</strong> transactions
+              </span>
+            ) : (
+              <span>
+                Showing <strong className="tabular">{totalCount}</strong>{' '}
+                {totalCount === 1 ? 'transaction' : 'transactions'}
+              </span>
+            )}
+            {syncing && (
+              <span className="syncing-inline">
+                <RefreshCw size={12} className="spin" />
+                Syncing…
+              </span>
+            )}
           </span>
           <span className="tabular">
-            Net Spending: <strong>{formatCurrency(data.total_spend)}</strong>
+            Net Spending: <strong>{formatCurrency(totalSpend)}</strong>
           </span>
         </div>
       )}
@@ -289,74 +432,123 @@ export function ExpensesPage({
         </div>
       ) : groupedByDate.length === 0 ? (
         <div className="card" style={{ padding: 36, textAlign: 'center', color: 'var(--ink-muted)' }}>
-          No transactions match your current filters.
+          {loadError ? (
+            <div className="load-more-error">
+              <span>{loadError}</span>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setRetryKey((k) => k + 1)}
+              >
+                Retry
+              </button>
+            </div>
+          ) : (
+            'No transactions match your current filters.'
+          )}
         </div>
       ) : (
-        groupedByDate.map(([txDate, txs]) => (
-          <div key={txDate} className="date-group">
-            <div className="date-group-header">{formatFullDateHeader(txDate)}</div>
-            <div className="tx-list-card">
-              {txs.map((tx) => (
-                <button
-                  key={tx.id}
-                  id={`tx-row-${tx.id}`}
-                  type="button"
-                  className="tx-row"
-                  onClick={() => setEditingTx(tx)}
-                >
-                  <div className="tx-left">
-                    <span
-                      className="tx-cat-dot"
-                      style={{ background: tx.is_transfer ? 'var(--ink-muted)' : tx.category_color }}
-                    />
-                    <div className="tx-main">
-                      <div className="tx-merchant">
-                        <span>{tx.merchant_name}</span>
-                        {tx.is_pending && <span className="pill pill-pending">Pending</span>}
-                        {tx.is_transfer && <span className="pill pill-transfer">Transfer</span>}
-                      </div>
-                      <div className="tx-meta">
-                        <span>
-                          {tx.account_name} ••{tx.account_mask}
-                        </span>
-                        <span>•</span>
-                        <span className="pill pill-category">{tx.category_name}</span>
-                        {!tx.is_transfer && (
-                          <span
-                            className={`pill tabular ${
-                              tx.category_confidence === 100
-                                ? 'pill-verified'
-                                : tx.category_confidence < 50
-                                  ? 'pill-pending'
-                                  : 'pill-transfer'
-                            }`}
-                            title={`Bank code: ${tx.bank_category_code || 'N/A'} (${tx.bank_category_label || 'None'})`}
-                          >
-                            {tx.category_confidence === 100
-                              ? '100% ✓'
-                              : `${tx.category_confidence}%`}
+        <>
+          {groupedByDate.map(([txDate, txs]) => (
+            <div key={txDate} className="date-group">
+              <div className="date-group-header">{formatFullDateHeader(txDate)}</div>
+              <div className="tx-list-card">
+                {txs.map((tx) => (
+                  <button
+                    key={tx.id}
+                    id={`tx-row-${tx.id}`}
+                    type="button"
+                    className="tx-row"
+                    onClick={() => setEditingTx(tx)}
+                  >
+                    <div className="tx-left">
+                      <span
+                        className="tx-cat-dot"
+                        style={{ background: tx.is_transfer ? 'var(--ink-muted)' : tx.category_color }}
+                      />
+                      <div className="tx-main">
+                        <div className="tx-merchant">
+                          <span>{tx.merchant_name}</span>
+                          {tx.is_pending && <span className="pill pill-pending">Pending</span>}
+                          {tx.is_transfer && <span className="pill pill-transfer">Transfer</span>}
+                        </div>
+                        <div className="tx-meta">
+                          <span>
+                            {tx.account_name} ••{tx.account_mask}
                           </span>
-                        )}
-                        {tx.payment_channel !== 'card' && (
-                          <span className="pill pill-channel">
-                            {CHANNEL_LABELS[tx.payment_channel] ?? tx.payment_channel}
-                          </span>
-                        )}
+                          <span>•</span>
+                          <span className="pill pill-category">{tx.category_name}</span>
+                          {!tx.is_transfer && (
+                            <span
+                              className={`pill tabular ${
+                                tx.category_confidence === 100
+                                  ? 'pill-verified'
+                                  : tx.category_confidence < 50
+                                    ? 'pill-pending'
+                                    : 'pill-transfer'
+                              }`}
+                              title={`Bank code: ${tx.bank_category_code || 'N/A'} (${tx.bank_category_label || 'None'})`}
+                            >
+                              {tx.category_confidence === 100
+                                ? '100% ✓'
+                                : `${tx.category_confidence}%`}
+                            </span>
+                          )}
+                          {tx.payment_channel !== 'card' && (
+                            <span className="pill pill-channel">
+                              {CHANNEL_LABELS[tx.payment_channel] ?? tx.payment_channel}
+                            </span>
+                          )}
+                        </div>
+                        {tx.user_note && <div className="tx-note">{tx.user_note}</div>}
                       </div>
-                      {tx.user_note && <div className="tx-note">{tx.user_note}</div>}
                     </div>
-                  </div>
 
-                  <div className="tx-right">
-                    <div className={`tx-amount tabular ${tx.is_transfer ? 'transfer' : ''}`}>
-                      {formatCurrency(tx.amount)}
+                    <div className="tx-right">
+                      <div className={`tx-amount tabular ${tx.is_transfer ? 'transfer' : ''}`}>
+                        {formatCurrency(tx.amount)}
+                      </div>
                     </div>
-                  </div>
-                </button>
-              ))}
+                  </button>
+                ))}
+              </div>
             </div>
+          ))}
+
+          {/* Infinite Scroll Sentinel & Status Footer */}
+          <div ref={sentinelRef} className="load-more-footer" aria-live="polite">
+            {loadingMore ? (
+              <div className="load-more-status">
+                <Loader2 size={16} className="spin" />
+                <span>Loading more transactions…</span>
+              </div>
+            ) : loadError ? (
+              <div className="load-more-error">
+                <span>{loadError}</span>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => loadMore()}
+                >
+                  Retry
+                </button>
+              </div>
+            ) : hasMore ? (
+              <button
+                id="expenses-load-more-btn"
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => loadMore()}
+              >
+                Load more ({Math.max(0, totalCount - items.length)} remaining)
+              </button>
+            ) : totalCount > PAGE_SIZE ? (
+              <div className="load-more-end">
+                All {totalCount} transactions loaded
+              </div>
+            ) : null}
           </div>
-        ))
+        </>
       )}
 
       <TransactionSheet

@@ -175,6 +175,8 @@ class TransactionListResponse(BaseModel):
     items: list[TransactionOut]
     total_count: int
     total_spend: float
+    has_more: bool = False
+    next_offset: int | None = None
 
 
 class ReviewCardOut(BaseModel):

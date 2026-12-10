@@ -129,6 +129,8 @@ export const api = {
     include_transfers?: boolean;
     start_date?: string;
     end_date?: string;
+    limit?: number;
+    offset?: number;
   }) => {
     const params = new URLSearchParams();
     if (filters.account_type) params.set('account_type', filters.account_type);
@@ -139,6 +141,8 @@ export const api = {
     if (filters.include_transfers) params.set('include_transfers', 'true');
     if (filters.start_date) params.set('start_date', filters.start_date);
     if (filters.end_date) params.set('end_date', filters.end_date);
+    if (filters.limit !== undefined) params.set('limit', String(filters.limit));
+    if (filters.offset !== undefined) params.set('offset', String(filters.offset));
     return request<TransactionListResponse>(`/api/transactions?${params.toString()}`);
   },
 

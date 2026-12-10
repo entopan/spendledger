@@ -233,6 +233,7 @@ def list_transactions(
     search: str | None = None,
     include_transfers: bool = False,
     limit: int = Query(default=200, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
 ):
     conditions: list[str] = []
     params: list[object] = []
@@ -272,9 +273,9 @@ def list_transactions(
             {TX_JOIN_SELECT}
             {where_sql}
             ORDER BY t.date DESC, t.is_pending DESC, t.id DESC
-            LIMIT ?
+            LIMIT ? OFFSET ?
             """,
-            [*params, limit],
+            [*params, limit, offset],
         ).fetchall()
 
         agg = conn.execute(
@@ -289,10 +290,16 @@ def list_transactions(
             params,
         ).fetchone()
 
+    total_count = int(agg["cnt"])
+    loaded_end = offset + len(rows)
+    has_more = loaded_end < total_count
+
     return TransactionListResponse(
         items=[_row_to_tx(r) for r in rows],
-        total_count=int(agg["cnt"]),
+        total_count=total_count,
         total_spend=round(float(agg["total_spend"]), 2),
+        has_more=has_more,
+        next_offset=loaded_end if has_more else None,
     )
 
 

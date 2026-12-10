@@ -135,6 +135,8 @@ export interface TransactionListResponse {
   items: Transaction[];
   total_count: number;
   total_spend: number;
+  has_more: boolean;
+  next_offset: number | null;
 }
 
 export interface ReviewCard {

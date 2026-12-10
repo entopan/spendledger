@@ -729,3 +729,53 @@ def test_access_token_auth_login_cookie_rotation_and_logout(
     assert client.get("/api/accounts").status_code == 200
     assert client.post("/api/auth/logout").json()["authenticated"] is False
     assert client.get("/api/accounts").status_code == 401
+
+
+def test_transactions_pagination_offset_and_has_more(client: TestClient):
+    link_res = client.post(
+        "/api/accounts/link",
+        json={
+            "provider_institution_id": "mock_atlas_bank",
+            "selected_account_ids": ["mock_acc_atlas_checking", "mock_acc_atlas_card"],
+        },
+    )
+    assert link_res.status_code == 201
+
+    full = client.get("/api/transactions?limit=500&offset=0").json()
+    total_count = full["total_count"]
+    total_spend = full["total_spend"]
+    assert total_count > 30
+    assert full["has_more"] is False
+    assert full["next_offset"] is None
+    full_ids = [t["id"] for t in full["items"]]
+    assert len(full_ids) == total_count
+
+    # Walk through all pages of size 15 and confirm exact parity with zero duplicates/gaps.
+    collected_ids: list[str] = []
+    offset = 0
+    pages = 0
+    while True:
+        page = client.get(f"/api/transactions?limit=15&offset={offset}").json()
+        pages += 1
+        assert page["total_count"] == total_count
+        assert page["total_spend"] == total_spend
+        collected_ids.extend(t["id"] for t in page["items"])
+
+        if page["has_more"]:
+            assert page["next_offset"] == offset + len(page["items"])
+            offset = page["next_offset"]
+        else:
+            assert page["next_offset"] is None
+            break
+        assert pages < 20
+
+    assert pages >= 3
+    assert collected_ids == full_ids
+
+    # Offset past end returns empty list cleanly with has_more=False.
+    beyond = client.get(f"/api/transactions?limit=15&offset={total_count + 10}").json()
+    assert beyond["items"] == []
+    assert beyond["total_count"] == total_count
+    assert beyond["has_more"] is False
+    assert beyond["next_offset"] is None
+

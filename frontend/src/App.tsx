@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, UNAUTHORIZED_EVENT } from './api/client';
 import { BrandLogo } from './components/BrandLogo';
 import { LinkBankModal } from './components/LinkBankModal';
@@ -23,6 +23,8 @@ import type {
   SwipeResponse,
   SyncResult,
 } from './types/finance';
+
+const AUTO_SYNC_STALE_MS = 5 * 60 * 1000;
 
 export default function App() {
   const { theme, toggleTheme } = useTheme();
@@ -157,7 +159,10 @@ export default function App() {
     });
   }, [isUnlocked, loadSummary, refreshKey]);
 
-  const bumpRefresh = () => setRefreshKey((k) => k + 1);
+  const syncingRef = useRef(false);
+  const autoSyncAttemptRef = useRef(0);
+
+  const bumpRefresh = useCallback(() => setRefreshKey((k) => k + 1), []);
 
   const handleSignOut = async () => {
     try {
@@ -203,25 +208,87 @@ export default function App() {
     showToast(`Reconnected ${name} cleanly.`);
   };
 
-  const handleSyncAll = async () => {
-    setSyncing(true);
-    try {
-      const results = await api.syncAll();
-      const added = results.reduce((s, r) => s + r.added, 0);
-      const modified = results.reduce((s, r) => s + r.modified, 0);
-      bumpRefresh();
-      showToast(
-        added > 0 || modified > 0
-          ? `Synced: ${added} new, ${modified} updated.`
-          : 'All accounts are already up to date.'
-      );
-    } catch (err) {
-      bumpRefresh();
-      showToast(err instanceof Error ? err.message : 'Sync failed.');
-    } finally {
-      setSyncing(false);
+  const runSyncAll = useCallback(
+    async (silent = false) => {
+      if (syncingRef.current) return;
+      syncingRef.current = true;
+      setSyncing(true);
+      try {
+        const results = await api.syncAll();
+        const added = results.reduce((s, r) => s + r.added, 0);
+        const modified = results.reduce((s, r) => s + r.modified, 0);
+        const removed = results.reduce((s, r) => s + r.removed, 0);
+
+        if (added > 0 || modified > 0 || removed > 0) {
+          bumpRefresh();
+          if (added > 0 && modified === 0) {
+            showToast(`Loaded ${added} new ${added === 1 ? 'transaction' : 'transactions'}.`);
+          } else if (added > 0 || modified > 0) {
+            showToast(`Synced: ${added} new, ${modified} updated.`);
+          } else if (!silent) {
+            showToast('Synced updates across accounts.');
+          }
+        } else if (!silent) {
+          bumpRefresh();
+          showToast('All accounts are already up to date.');
+        } else {
+          loadCoreData().catch(() => {});
+        }
+      } catch (err) {
+        if (!silent) {
+          bumpRefresh();
+          showToast(err instanceof Error ? err.message : 'Sync failed.');
+        } else {
+          loadCoreData().catch(() => {});
+        }
+      } finally {
+        syncingRef.current = false;
+        setSyncing(false);
+      }
+    },
+    [bumpRefresh, loadCoreData, showToast]
+  );
+
+  const handleSyncAll = useCallback(() => {
+    autoSyncAttemptRef.current = Date.now();
+    void runSyncAll(false);
+  }, [runSyncAll]);
+
+  const maybeAutoSync = useCallback(() => {
+    if (!isUnlocked || syncingRef.current) return;
+    const now = Date.now();
+    if (now - autoSyncAttemptRef.current < AUTO_SYNC_STALE_MS) return;
+
+    const hasStalePlaid = institutions.some((inst) => {
+      if (inst.provider_type !== 'plaid' || inst.status !== 'connected') return false;
+      if (!inst.last_synced_at) return true;
+      const parsed = Date.parse(inst.last_synced_at);
+      return Number.isNaN(parsed) || now - parsed >= AUTO_SYNC_STALE_MS;
+    });
+
+    if (hasStalePlaid) {
+      autoSyncAttemptRef.current = now;
+      void runSyncAll(true);
     }
-  };
+  }, [isUnlocked, institutions, runSyncAll]);
+
+  useEffect(() => {
+    if (!isUnlocked) return;
+    if (activeTab === 'expenses' || activeTab === 'overview' || activeTab === 'review') {
+      maybeAutoSync();
+    }
+  }, [isUnlocked, activeTab, maybeAutoSync]);
+
+  useEffect(() => {
+    if (!isUnlocked) return;
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        maybeAutoSync();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => document.removeEventListener('visibilitychange', handleVisibility);
+  }, [isUnlocked, maybeAutoSync]);
 
   const handleSingleSynced = (res: SyncResult) => {
     bumpRefresh();
@@ -367,6 +434,7 @@ export default function App() {
             initialCategoryId={drillCategoryId}
             initialAccountId={drillAccountId}
             refreshKey={refreshKey}
+            syncing={syncing}
             onClearExternalFilters={() => {
               setDrillCategoryId('');
               setDrillAccountId('');
