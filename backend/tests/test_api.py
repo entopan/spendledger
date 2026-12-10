@@ -779,3 +779,45 @@ def test_transactions_pagination_offset_and_has_more(client: TestClient):
     assert beyond["has_more"] is False
     assert beyond["next_offset"] is None
 
+
+def test_transactions_date_range_filtering_and_pagination(client: TestClient):
+    link_res = client.post(
+        "/api/accounts/link",
+        json={
+            "provider_institution_id": "mock_atlas_bank",
+            "selected_account_ids": ["mock_acc_atlas_checking", "mock_acc_atlas_card"],
+        },
+    )
+    assert link_res.status_code == 201
+
+    all_tx = client.get("/api/transactions?limit=500").json()["items"]
+    dates = sorted({t["date"] for t in all_tx})
+    assert len(dates) >= 6
+
+    start_d = dates[len(dates) // 3]
+    end_d = dates[(2 * len(dates)) // 3]
+    expected = [t for t in all_tx if start_d <= t["date"] <= end_d]
+    assert len(expected) > 0
+
+    filtered = client.get(
+        f"/api/transactions?start_date={start_d}&end_date={end_d}&limit=500"
+    ).json()
+    assert filtered["total_count"] == len(expected)
+    assert [t["id"] for t in filtered["items"]] == [t["id"] for t in expected]
+    assert filtered["total_spend"] == round(sum(t["amount"] for t in expected), 2)
+    assert all(start_d <= t["date"] <= end_d for t in filtered["items"])
+
+    # Open-ended start_date only and end_date only
+    from_only = client.get(f"/api/transactions?start_date={start_d}&limit=500").json()
+    assert all(t["date"] >= start_d for t in from_only["items"])
+    assert from_only["total_count"] >= filtered["total_count"]
+
+    to_only = client.get(f"/api/transactions?end_date={end_d}&limit=500").json()
+    assert all(t["date"] <= end_d for t in to_only["items"])
+    assert to_only["total_count"] >= filtered["total_count"]
+
+    # Invalid date format rejected cleanly with 422
+    bad = client.get("/api/transactions?start_date=not-a-date")
+    assert bad.status_code == 422
+
+

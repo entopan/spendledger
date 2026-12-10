@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2, Plus, ReceiptText, RefreshCw, Search, X } from 'lucide-react';
+import { Calendar, Loader2, Plus, ReceiptText, RefreshCw, Search, X } from 'lucide-react';
 import { api, formatCurrency, formatFullDateHeader } from '../api/client';
 import { TransactionSheet } from '../components/TransactionSheet';
 import type {
@@ -22,6 +22,87 @@ interface ExpensesPageProps {
 }
 
 const PAGE_SIZE = 30;
+
+type DatePresetKey =
+  | 'all'
+  | 'this_month'
+  | 'last_month'
+  | 'last_30_days'
+  | 'last_3_months'
+  | 'ytd'
+  | 'custom';
+
+const DATE_PRESETS: { key: Exclude<DatePresetKey, 'custom'>; label: string }[] = [
+  { key: 'all', label: 'All Time' },
+  { key: 'this_month', label: 'This Month' },
+  { key: 'last_month', label: 'Last Month' },
+  { key: 'last_30_days', label: '30 Days' },
+  { key: 'last_3_months', label: '3 Months' },
+  { key: 'ytd', label: 'YTD' },
+];
+
+function formatLocalIsoDate(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function resolveDatePreset(preset: Exclude<DatePresetKey, 'custom'>): {
+  start: string;
+  end: string;
+} {
+  if (preset === 'all') {
+    return { start: '', end: '' };
+  }
+  const today = new Date();
+  const y = today.getFullYear();
+  const m = today.getMonth();
+  const day = today.getDate();
+
+  if (preset === 'this_month') {
+    return { start: formatLocalIsoDate(new Date(y, m, 1)), end: formatLocalIsoDate(today) };
+  }
+  if (preset === 'last_month') {
+    return {
+      start: formatLocalIsoDate(new Date(y, m - 1, 1)),
+      end: formatLocalIsoDate(new Date(y, m, 0)),
+    };
+  }
+  if (preset === 'last_30_days') {
+    return {
+      start: formatLocalIsoDate(new Date(y, m, day - 29)),
+      end: formatLocalIsoDate(today),
+    };
+  }
+  if (preset === 'last_3_months') {
+    return {
+      start: formatLocalIsoDate(new Date(y, m - 2, 1)),
+      end: formatLocalIsoDate(today),
+    };
+  }
+  // ytd
+  return { start: formatLocalIsoDate(new Date(y, 0, 1)), end: formatLocalIsoDate(today) };
+}
+
+function formatReadableDateRange(startDate: string, endDate: string): string {
+  const fmt = (iso: string, includeYear: boolean) => {
+    const [y, m, d] = iso.split('-').map(Number);
+    const dt = new Date(y, m - 1, d);
+    return dt.toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      ...(includeYear ? { year: 'numeric' } : {}),
+    });
+  };
+  if (startDate && endDate) {
+    const sameYear = startDate.slice(0, 4) === endDate.slice(0, 4);
+    return `${fmt(startDate, !sameYear)} – ${fmt(endDate, true)}`;
+  }
+  if (startDate) return `From ${fmt(startDate, true)}`;
+  if (endDate) return `Through ${fmt(endDate, true)}`;
+  return '';
+}
 
 const CHANNEL_LABELS: Record<string, string> = {
   zelle: 'Zelle',
@@ -49,6 +130,10 @@ export function ExpensesPage({
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [includeTransfers, setIncludeTransfers] = useState(false);
+  const [datePreset, setDatePreset] = useState<DatePresetKey>('all');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
+  const [customPickerOpen, setCustomPickerOpen] = useState(false);
 
   const [items, setItems] = useState<Transaction[]>([]);
   const [totalCount, setTotalCount] = useState(0);
@@ -99,8 +184,19 @@ export function ExpensesPage({
       payment_channel: channel || undefined,
       search: debouncedSearch.trim() || undefined,
       include_transfers: includeTransfers,
+      start_date: startDate || undefined,
+      end_date: endDate || undefined,
     }),
-    [accountType, accountId, categoryId, channel, debouncedSearch, includeTransfers]
+    [
+      accountType,
+      accountId,
+      categoryId,
+      channel,
+      debouncedSearch,
+      includeTransfers,
+      startDate,
+      endDate,
+    ]
   );
 
   const filterKey = useMemo(() => JSON.stringify(activeFilters), [activeFilters]);
@@ -224,12 +320,50 @@ export function ExpensesPage({
     return Array.from(map.entries());
   }, [items]);
 
+  const hasDateFilter = startDate !== '' || endDate !== '';
+  const readableDateRange = useMemo(
+    () => formatReadableDateRange(startDate, endDate),
+    [startDate, endDate]
+  );
+
+  const applyDatePreset = (preset: Exclude<DatePresetKey, 'custom'>) => {
+    const resolved = resolveDatePreset(preset);
+    setDatePreset(preset);
+    setStartDate(resolved.start);
+    setEndDate(resolved.end);
+    setCustomPickerOpen(false);
+  };
+
+  const handleStartDateChange = (nextStart: string) => {
+    setStartDate(nextStart);
+    if (nextStart && endDate && nextStart > endDate) {
+      setEndDate(nextStart);
+    }
+    setDatePreset(nextStart || endDate ? 'custom' : 'all');
+  };
+
+  const handleEndDateChange = (nextEnd: string) => {
+    setEndDate(nextEnd);
+    if (startDate && nextEnd && nextEnd < startDate) {
+      setStartDate(nextEnd);
+    }
+    setDatePreset(startDate || nextEnd ? 'custom' : 'all');
+  };
+
+  const clearDates = () => {
+    setDatePreset('all');
+    setStartDate('');
+    setEndDate('');
+    setCustomPickerOpen(false);
+  };
+
   const hasActiveFilters =
     accountType !== 'all' ||
     accountId !== '' ||
     categoryId !== '' ||
     channel !== '' ||
-    search.trim() !== '';
+    search.trim() !== '' ||
+    hasDateFilter;
 
   const clearFilters = () => {
     setAccountType('all');
@@ -238,6 +372,7 @@ export function ExpensesPage({
     setChannel('');
     setSearch('');
     setDebouncedSearch('');
+    clearDates();
     onClearExternalFilters();
   };
 
@@ -277,8 +412,7 @@ export function ExpensesPage({
         <div>
           <h1 className="page-title">Expenses</h1>
           <p className="page-subtitle">
-            Filter by credit card, checking account, payment method, or category. Tap any row to
-            edit.
+            Filter by date range, account, payment method, or category. Tap any row to edit.
           </p>
         </div>
 
@@ -317,6 +451,102 @@ export function ExpensesPage({
             Checking
           </button>
         </div>
+      </div>
+
+      {/* Date Range Selector */}
+      <div className="date-range-bar">
+        <div className="date-presets-row" role="group" aria-label="Filter by date range">
+          <span className="date-presets-icon" aria-hidden="true">
+            <Calendar size={14} />
+          </span>
+          {DATE_PRESETS.map((preset) => (
+            <button
+              key={preset.key}
+              id={`expenses-date-${preset.key}`}
+              type="button"
+              className={`date-preset-chip ${
+                !customPickerOpen && datePreset === preset.key ? 'active' : ''
+              }`}
+              onClick={() => applyDatePreset(preset.key)}
+            >
+              {preset.label}
+            </button>
+          ))}
+          <button
+            id="expenses-date-custom"
+            type="button"
+            className={`date-preset-chip ${
+              customPickerOpen || datePreset === 'custom' ? 'active' : ''
+            }`}
+            aria-expanded={customPickerOpen}
+            onClick={() => setCustomPickerOpen((open) => !open)}
+          >
+            Custom
+          </button>
+        </div>
+
+        {customPickerOpen ? (
+          <div className="date-custom-grid">
+            <label className="date-field">
+              <span className="date-field-label">From</span>
+              <input
+                id="expenses-start-date"
+                type="date"
+                className="input date-input tabular"
+                value={startDate}
+                max={endDate || undefined}
+                onChange={(e) => handleStartDateChange(e.target.value)}
+              />
+            </label>
+            <label className="date-field">
+              <span className="date-field-label">To</span>
+              <input
+                id="expenses-end-date"
+                type="date"
+                className="input date-input tabular"
+                value={endDate}
+                min={startDate || undefined}
+                onChange={(e) => handleEndDateChange(e.target.value)}
+              />
+            </label>
+            <div className="date-custom-footer">
+              <span>{readableDateRange || 'Pick a start and/or end date'}</span>
+              {hasDateFilter && (
+                <button
+                  id="expenses-clear-dates-btn"
+                  type="button"
+                  className="date-link-btn"
+                  onClick={clearDates}
+                >
+                  Clear dates
+                </button>
+              )}
+            </div>
+          </div>
+        ) : (
+          hasDateFilter && (
+            <div className="date-active-row">
+              <span className="date-active-label tabular">{readableDateRange}</span>
+              <span className="date-active-actions">
+                <button
+                  type="button"
+                  className="date-link-btn"
+                  onClick={() => setCustomPickerOpen(true)}
+                >
+                  Edit
+                </button>
+                <button
+                  type="button"
+                  className="date-link-btn"
+                  aria-label="Clear date filter"
+                  onClick={clearDates}
+                >
+                  Clear
+                </button>
+              </span>
+            </div>
+          )
+        )}
       </div>
 
       {/* Filter Bar */}
