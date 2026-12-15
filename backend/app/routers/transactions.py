@@ -137,8 +137,8 @@ def get_review_queue(
               AND t.is_transfer = 0
               AND t.category_confidence <= ?
             ORDER BY
-                CASE WHEN t.last_reviewed_at IS NULL THEN 0 ELSE 1 END ASC,
-                t.last_reviewed_at ASC,
+                CASE WHEN t.last_reviewed_at IS NOT NULL THEN 0 ELSE 1 END ASC,
+                t.last_reviewed_at DESC,
                 t.category_confidence ASC,
                 t.date DESC
             LIMIT ?
@@ -232,6 +232,21 @@ def swipe_transaction(
             f"{TX_JOIN_SELECT} WHERE t.id = ? AND t.user_id = ?",
             (tx_id, current_user.id),
         ).fetchone()
+
+        updated_card: ReviewCardOut | None = None
+        if payload.direction == "down" and row is not None:
+            all_cats = conn.execute(
+                """
+                SELECT id, name, color, sort_order
+                FROM categories
+                WHERE user_id = ?
+                ORDER BY sort_order ASC, name ASC
+                """,
+                (current_user.id,),
+            ).fetchall()
+            merchant_counts = _count_unverified_by_merchant(conn, current_user.id)
+            updated_card = _build_review_card(row, all_cats, merchant_counts)
+
         remaining = conn.execute(
             """
             SELECT COUNT(*) AS cnt
@@ -254,6 +269,7 @@ def swipe_transaction(
         merchant_updated_count=merchant_updated_count,
         can_recover=recoverable_count > 0,
         recoverable_count=recoverable_count,
+        updated_card=updated_card,
     )
 
 

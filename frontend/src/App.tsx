@@ -340,10 +340,14 @@ export default function App() {
     } else if (res.direction === 'left') {
       showToast(`Updated${bulkSuffix} to "${res.assigned_category.name}" (100% reliable)`);
     } else {
+      const nextAlt = res.updated_card?.next_plausible_category?.name;
+      const pairLabel = nextAlt
+        ? `"${res.assigned_category.name}" or "${nextAlt}"`
+        : `"${res.assigned_category.name}"`;
       showToast(
         res.cycle_reset
-          ? `Cycled categories → trying "${res.assigned_category.name}" (${res.confidence}%) later`
-          : `Ruled out both → trying "${res.assigned_category.name}" (${res.confidence}%) later`
+          ? `Cycled all categories — showing ${pairLabel}`
+          : `New options: ${pairLabel}`
       );
     }
   };

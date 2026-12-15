@@ -229,13 +229,33 @@ def test_swipe_right_left_and_down_mechanics(client: TestClient):
     assert down_body["assigned_category"]["id"] not in (orig_cat_id, orig_alt_id)
     assert down_body["confidence"] == orig_conf
     assert down_body["confidence"] < 100
+    assert down_body["updated_card"] is not None
+    upd = down_body["updated_card"]
+    assert upd["transaction"]["id"] == c2["transaction"]["id"]
+    assert upd["current_category"]["id"] not in (orig_cat_id, orig_alt_id)
+    assert upd["next_plausible_category"] is not None
+    assert upd["next_plausible_category"]["id"] not in (orig_cat_id, orig_alt_id)
+    assert upd["next_plausible_category"]["id"] != upd["current_category"]["id"]
 
+    # Card stays immediately at the top of the review queue with its new options.
     next_queue = client.get("/api/transactions/review-queue?limit=100").json()["items"]
     next_ids = [item["transaction"]["id"] for item in next_queue]
     assert c0["transaction"]["id"] not in next_ids
     assert c1["transaction"]["id"] not in next_ids
-    assert c2["transaction"]["id"] in next_ids
-    assert next_ids[0] != c2["transaction"]["id"]
+    assert next_ids[0] == c2["transaction"]["id"]
+
+    # Second consecutive Swipe Down presents a third distinct pair (all 6 starter categories covered in 2 taps).
+    second_cat_id = upd["current_category"]["id"]
+    second_alt_id = upd["next_plausible_category"]["id"]
+    down_res_2 = client.post(
+        f"/api/transactions/{c2['transaction']['id']}/swipe",
+        json={"direction": "down", "presented_alternative_id": second_alt_id},
+    )
+    assert down_res_2.status_code == 200
+    upd2 = down_res_2.json()["updated_card"]
+    assert upd2 is not None
+    assert upd2["current_category"]["id"] not in (orig_cat_id, orig_alt_id, second_cat_id, second_alt_id)
+    assert upd2["next_plausible_category"]["id"] not in (orig_cat_id, orig_alt_id, second_cat_id, second_alt_id)
 
 
 def test_swipe_same_merchant_propagation_future_sync_and_recover(client: TestClient):

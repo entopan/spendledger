@@ -259,6 +259,7 @@ class SwipeResponse(BaseModel):
     merchant_updated_count: int = 1
     can_recover: bool = True
     recoverable_count: int = 1
+    updated_card: ReviewCardOut | None = None
 
 
 class RecoverSwipeResponse(BaseModel):

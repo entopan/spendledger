@@ -52,9 +52,10 @@ export function ReviewPage({
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
 
-  // Drag / fly-out animation state
+  // Drag / fly-out / re-enter animation state
   const [drag, setDrag] = useState({ x: 0, y: 0, active: false });
   const [flyDir, setFlyDir] = useState<SwipeDirection | null>(null);
+  const [reenterTick, setReenterTick] = useState(0);
   const startRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
 
   const loadQueue = useCallback(async () => {
@@ -86,25 +87,41 @@ export function ReviewPage({
       setFlyDir(direction);
       setDrag({ x: 0, y: 0, active: false });
 
-      // Wait briefly for the card fly-out animation before mutating queue.
-      await new Promise((resolve) => window.setTimeout(resolve, 210));
+      // Wait briefly for the card animation while calling the API in parallel.
+      const animDelay = direction === 'down' ? 150 : 210;
 
       try {
-        const res = await api.swipeTransaction(
-          activeCard.transaction.id,
-          direction,
-          activeCard.next_plausible_category?.id ?? null
-        );
+        const [res] = await Promise.all([
+          api.swipeTransaction(
+            activeCard.transaction.id,
+            direction,
+            activeCard.next_plausible_category?.id ?? null
+          ),
+          new Promise((resolve) => window.setTimeout(resolve, animDelay)),
+        ]);
+
         setFlyDir(null);
         setCanRecover(res.can_recover);
         setRecoverableCount(res.recoverable_count);
         onSwiped(res);
-        // Refresh queue so same-merchant confirmed cards leave and swiped-down cards move later.
-        const fresh = await api.getReviewQueue(maxConfidence, 40);
-        setCards(fresh.items);
-        setTotalUnverified(fresh.total_unverified);
-        setCanRecover(fresh.can_recover);
-        setRecoverableCount(fresh.recoverable_count);
+
+        if (direction === 'down' && res.updated_card) {
+          // Immediately bring the same card right back to the top with fresh category options.
+          const refreshed = res.updated_card;
+          setCards((prev) => [
+            refreshed,
+            ...prev.filter((item) => item.transaction.id !== refreshed.transaction.id),
+          ]);
+          setTotalUnverified(res.remaining_unverified);
+          setReenterTick((t) => t + 1);
+        } else {
+          // Refresh queue so same-merchant confirmed cards leave immediately.
+          const fresh = await api.getReviewQueue(maxConfidence, 40);
+          setCards(fresh.items);
+          setTotalUnverified(fresh.total_unverified);
+          setCanRecover(fresh.can_recover);
+          setRecoverableCount(fresh.recoverable_count);
+        }
       } catch {
         setFlyDir(null);
       } finally {
@@ -256,7 +273,7 @@ export function ReviewPage({
       ? 'translate3d(420px, 24px, 0) rotate(14deg)'
       : flyDir === 'left'
         ? 'translate3d(-420px, 24px, 0) rotate(-14deg)'
-        : 'translate3d(0, 380px, 0) scale(0.94)'
+        : 'translate3d(0, 68px, 0) scale(0.94)'
     : `translate3d(${drag.x}px, ${drag.y}px, 0) rotate(${drag.x * 0.04}deg)`;
 
   return (
@@ -345,15 +362,17 @@ export function ReviewPage({
 
             {/* Active Draggable Card */}
             <div
-              key={activeCard.transaction.id}
+              key={`${activeCard.transaction.id}:${reenterTick}`}
               id="active-swipe-card"
-              className={`swipe-card swipe-card-active ${drag.active ? 'dragging' : ''}`}
+              className={`swipe-card swipe-card-active ${drag.active ? 'dragging' : ''} ${
+                reenterTick > 0 && !flyDir && !drag.active ? 'swipe-card-reenter' : ''
+              }`}
               style={{
                 transform: cardTransform,
-                opacity: flyDir ? 0 : 1,
+                opacity: flyDir ? (flyDir === 'down' ? 0.25 : 0) : 1,
                 transition: drag.active
                   ? 'none'
-                  : 'transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease',
+                  : 'transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease',
               }}
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
@@ -372,7 +391,7 @@ export function ReviewPage({
                 </div>
               )}
               {intent === 'down' && (
-                <div className="swipe-stamp stamp-down">Neither — Review Later</div>
+                <div className="swipe-stamp stamp-down">Neither — Next Options</div>
               )}
 
               {/* Card Top Meta: Reliability Score & Date */}

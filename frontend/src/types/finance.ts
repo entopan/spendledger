@@ -192,6 +192,7 @@ export interface SwipeResponse {
   merchant_updated_count: number;
   can_recover: boolean;
   recoverable_count: number;
+  updated_card?: ReviewCard | null;
 }
 
 export interface RecoverSwipeResponse {
