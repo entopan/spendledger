@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, formatCurrency, formatShortDate } from '../api/client';
+import { MerchantAvatar } from '../components/MerchantAvatar';
 import type {
   Institution,
   RecurringItem,
@@ -399,9 +400,10 @@ export function RecurringPage({
                       }
                     >
                       <div className="recurring-row-left">
-                        <span
-                          className="cat-dot"
-                          style={{ background: item.category_color, marginTop: 4 }}
+                        <MerchantAvatar
+                          name={item.merchant_name}
+                          color={item.category_color}
+                          muted={item.status !== 'active'}
                         />
                         <div className="recurring-row-info">
                           <div className="recurring-merchant-line">

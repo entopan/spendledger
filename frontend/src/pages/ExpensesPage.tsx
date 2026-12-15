@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Calendar, Loader2, Plus, ReceiptText, RefreshCw, Search, X } from 'lucide-react';
 import { api, formatCurrency, formatFullDateHeader } from '../api/client';
+import { MerchantAvatar } from '../components/MerchantAvatar';
 import { TransactionSheet } from '../components/TransactionSheet';
 import type {
   AccountType,
@@ -699,9 +700,10 @@ export function ExpensesPage({
                     onClick={() => setEditingTx(tx)}
                   >
                     <div className="tx-left">
-                      <span
-                        className="tx-cat-dot"
-                        style={{ background: tx.is_transfer ? 'var(--ink-muted)' : tx.category_color }}
+                      <MerchantAvatar
+                        name={tx.merchant_name}
+                        color={tx.category_color}
+                        muted={tx.is_transfer}
                       />
                       <div className="tx-main">
                         <div className="tx-merchant">
@@ -713,7 +715,6 @@ export function ExpensesPage({
                           <span>
                             {tx.account_name} ••{tx.account_mask}
                           </span>
-                          <span>•</span>
                           <span className="pill pill-category">{tx.category_name}</span>
                           {!tx.is_transfer && (
                             <span
@@ -742,7 +743,11 @@ export function ExpensesPage({
                     </div>
 
                     <div className="tx-right">
-                      <div className={`tx-amount tabular ${tx.is_transfer ? 'transfer' : ''}`}>
+                      <div
+                        className={`tx-amount tabular ${
+                          tx.is_transfer ? 'transfer' : tx.amount < 0 ? 'credit-offset' : ''
+                        }`}
+                      >
                         {formatCurrency(tx.amount)}
                       </div>
                     </div>

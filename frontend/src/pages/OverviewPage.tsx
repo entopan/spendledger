@@ -1,16 +1,15 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   ArrowDownRight,
   ArrowUpRight,
   Building2,
-  ChevronRight,
-  CreditCard,
-  Landmark,
   Plus,
 } from 'lucide-react';
 import { formatCurrency } from '../api/client';
 import { DonutChart } from '../components/DonutChart';
+import { MerchantAvatar } from '../components/MerchantAvatar';
 import { MonthlyBarChart } from '../components/MonthlyBarChart';
+import { WalletCardTile } from '../components/WalletCardTile';
 import type { AccountType, PeriodKey, SummaryResponse } from '../types/finance';
 
 interface OverviewPageProps {
@@ -45,12 +44,32 @@ export function OverviewPage({
 }: OverviewPageProps) {
   const [hoveredCatId, setHoveredCatId] = useState<string | null>(null);
 
+  const dailyPace = useMemo(() => {
+    if (!summary || summary.total_spend <= 0) return 0;
+    const start = new Date(`${summary.start_date}T00:00:00`);
+    const end = new Date(`${summary.end_date}T00:00:00`);
+    const today = new Date();
+    const effectiveEnd = end > today ? today : end;
+    const days = Math.max(1, Math.floor((effectiveEnd.getTime() - start.getTime()) / 86400000) + 1);
+    return summary.total_spend / days;
+  }, [summary]);
+
+  const positiveCategories = useMemo(
+    () => (summary ? summary.by_category.filter((c) => c.total > 0) : []),
+    [summary]
+  );
+
+  const positiveCategorySum = useMemo(
+    () => positiveCategories.reduce((sum, c) => sum + c.total, 0),
+    [positiveCategories]
+  );
+
   if (!loading && summary && summary.linked_account_count === 0) {
     return (
       <section>
         <div className="page-header">
           <div>
-            <h1 className="page-title">Spending Overview</h1>
+            <h1 className="page-title">Overview</h1>
             <p className="page-subtitle">
               Track credit cards and checking expenses in one calm view.
             </p>
@@ -84,7 +103,7 @@ export function OverviewPage({
     <section>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Spending Overview</h1>
+          <h1 className="page-title">Overview</h1>
           <p className="page-subtitle">
             {summary
               ? `${summary.start_date} to ${summary.end_date} • ${summary.transaction_count} expenses`
@@ -121,7 +140,7 @@ export function OverviewPage({
           <div className="card hero-card">
             <div className="hero-top">
               <div>
-                <div className="hero-label">Total Expenditure (Excl. Transfers)</div>
+                <div className="hero-label">Total Spending</div>
                 <div className="hero-amount tabular">{formatCurrency(summary.total_spend)}</div>
                 {summary.delta_percent !== null && (
                   <div
@@ -159,7 +178,7 @@ export function OverviewPage({
                   className={`segmented-btn ${accountScope === 'credit' ? 'active' : ''}`}
                   onClick={() => onChangeScope('credit')}
                 >
-                  Credit Cards
+                  Credit
                 </button>
                 <button
                   type="button"
@@ -171,11 +190,37 @@ export function OverviewPage({
               </div>
             </div>
 
+            {/* Apple Card style stacked category bar */}
+            {positiveCategorySum > 0 && (
+              <div className="hero-category-bar" aria-label="Category spend distribution">
+                {positiveCategories.map((cat) => {
+                  const pct = (cat.total / positiveCategorySum) * 100;
+                  const dimmed = hoveredCatId !== null && hoveredCatId !== cat.category_id;
+                  return (
+                    <button
+                      key={cat.category_id}
+                      type="button"
+                      className="hero-category-seg"
+                      title={`${cat.category_name}: ${formatCurrency(cat.total)} (${cat.percentage}%)`}
+                      style={{
+                        width: `${Math.max(pct, 2)}%`,
+                        background: cat.color,
+                        opacity: dimmed ? 0.35 : 1,
+                      }}
+                      onMouseEnter={() => setHoveredCatId(cat.category_id)}
+                      onMouseLeave={() => setHoveredCatId(null)}
+                      onClick={() => onDrillToCategory(cat.category_id)}
+                    />
+                  );
+                })}
+              </div>
+            )}
+
             <div className="split-row">
               <div className="split-stat">
                 <span className="split-stat-label">
                   <span className="split-dot" style={{ background: 'var(--credit-color)' }} />
-                  Credit Cards
+                  Credit
                 </span>
                 <span className="split-stat-val tabular">
                   {formatCurrency(summary.credit_card_spend)}
@@ -184,10 +229,17 @@ export function OverviewPage({
               <div className="split-stat">
                 <span className="split-stat-label">
                   <span className="split-dot" style={{ background: 'var(--checking-color)' }} />
-                  Checking (ACH / Zelle / Venmo / Checks)
+                  Checking
                 </span>
                 <span className="split-stat-val tabular">
                   {formatCurrency(summary.checking_spend)}
+                </span>
+              </div>
+              <div className="split-stat">
+                <span className="split-stat-label">Daily Pace</span>
+                <span className="split-stat-val tabular">
+                  {formatCurrency(dailyPace)}
+                  <span className="split-stat-unit">/d</span>
                 </span>
               </div>
             </div>
@@ -197,8 +249,8 @@ export function OverviewPage({
             {/* Category Breakdown Card */}
             <div className="card">
               <div className="card-header">
-                <h2 className="card-title">Expenditure by Category</h2>
-                <span className="card-meta">Tap a category to inspect</span>
+                <h2 className="card-title">By Category</h2>
+                <span className="card-meta">Tap to filter</span>
               </div>
 
               {summary.by_category.length === 0 ? (
@@ -228,9 +280,9 @@ export function OverviewPage({
                       >
                         <div className="cat-row-top">
                           <div className="cat-name-group">
-                            <span className="cat-swatch" style={{ background: cat.color }} />
+                            <MerchantAvatar name={cat.category_name} color={cat.color} size="sm" />
                             <span className="cat-name">{cat.category_name}</span>
-                            <span className="cat-count">({cat.transaction_count})</span>
+                            <span className="cat-count tabular">{cat.transaction_count}</span>
                           </div>
                           <div className="cat-val-group">
                             <span className="cat-amount tabular">{formatCurrency(cat.total)}</span>
@@ -250,11 +302,11 @@ export function OverviewPage({
               )}
             </div>
 
-            {/* Right Column: Account Breakdown + 6-Month Trend */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+            {/* Right Column: Wallet Card Tiles + 6-Month Trend */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
               <div className="card">
                 <div className="card-header">
-                  <h2 className="card-title">By Card & Checking Account</h2>
+                  <h2 className="card-title">Wallet & Accounts</h2>
                   <span className="card-meta">{summary.by_account.length} active</span>
                 </div>
 
@@ -263,47 +315,20 @@ export function OverviewPage({
                     No account activity in this range.
                   </p>
                 ) : (
-                  <div className="cat-list">
+                  <div className="wallet-cards-grid">
                     {summary.by_account.map((acc) => (
-                      <button
+                      <WalletCardTile
                         key={acc.account_id}
-                        type="button"
-                        className="cat-row"
+                        name={acc.account_name}
+                        institutionName={acc.institution_name}
+                        mask={acc.account_mask}
+                        accountType={acc.account_type}
+                        amount={acc.total}
+                        amountLabel="Period Spend"
+                        subLabel={`${acc.percentage}%`}
+                        compact
                         onClick={() => onDrillToAccount(acc.account_id)}
-                      >
-                        <div className="cat-row-top">
-                          <div className="cat-name-group">
-                            {acc.account_type === 'credit' ? (
-                              <CreditCard size={15} color="var(--credit-color)" />
-                            ) : (
-                              <Landmark size={15} color="var(--checking-color)" />
-                            )}
-                            <div>
-                              <div className="cat-name">{acc.account_name}</div>
-                              <div className="cat-count">
-                                {acc.account_type === 'credit' ? 'Credit' : 'Checking'} ••••{' '}
-                                {acc.account_mask}
-                              </div>
-                            </div>
-                          </div>
-                          <div className="cat-val-group">
-                            <span className="cat-amount tabular">{formatCurrency(acc.total)}</span>
-                            <ChevronRight size={15} color="var(--ink-muted)" />
-                          </div>
-                        </div>
-                        <div className="progress-track">
-                          <div
-                            className="progress-fill"
-                            style={{
-                              width: `${Math.max(acc.percentage, 2)}%`,
-                              background:
-                                acc.account_type === 'credit'
-                                  ? 'var(--credit-color)'
-                                  : 'var(--checking-color)',
-                            }}
-                          />
-                        </div>
-                      </button>
+                      />
                     ))}
                   </div>
                 )}
@@ -311,7 +336,7 @@ export function OverviewPage({
 
               <div className="card">
                 <div className="card-header">
-                  <h2 className="card-title">6-Month Spending Trend</h2>
+                  <h2 className="card-title">6-Month Trend</h2>
                   <span className="card-meta">Monthly total</span>
                 </div>
                 <MonthlyBarChart items={summary.monthly_trend} />
@@ -323,3 +348,4 @@ export function OverviewPage({
     </section>
   );
 }
+

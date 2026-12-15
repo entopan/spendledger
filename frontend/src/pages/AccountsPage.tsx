@@ -2,9 +2,6 @@ import { useState } from 'react';
 import {
   AlertTriangle,
   Building2,
-  ChevronRight,
-  CreditCard,
-  Landmark,
   Link2,
   Mail,
   Plus,
@@ -13,7 +10,8 @@ import {
   Trash2,
   Users,
 } from 'lucide-react';
-import { api, formatCurrency } from '../api/client';
+import { api } from '../api/client';
+import { WalletCardTile } from '../components/WalletCardTile';
 import type { AppConfigStatus, AuthUser, Institution, SyncResult } from '../types/finance';
 
 interface AccountsPageProps {
@@ -84,7 +82,7 @@ export function AccountsPage({
     <section>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Bank Accounts</h1>
+          <h1 className="page-title">Wallet & Accounts</h1>
           <p className="page-subtitle">
             {configStatus?.plaid_configured
               ? currentUser?.role === 'admin'
@@ -157,42 +155,19 @@ export function AccountsPage({
           {creditAccounts.length > 0 && (
             <div className="account-section">
               <h2 className="section-label">Credit Cards ({creditAccounts.length})</h2>
-              <div className="accounts-grid">
+              <div className="wallet-cards-grid wallet-cards-grid-lg">
                 {creditAccounts.map((acc) => (
-                  <div key={acc.id} className="card account-card">
-                    <div className="account-card-top">
-                      <div>
-                        <div className="account-name">{acc.name}</div>
-                        <div className="account-sub">
-                          {acc.institution_name} • •••• {acc.mask}
-                        </div>
-                      </div>
-                      <CreditCard size={18} color="var(--credit-color)" />
-                    </div>
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'flex-end',
-                        justifyContent: 'space-between',
-                        gap: 10,
-                      }}
-                    >
-                      <div>
-                        <div className="card-meta">Current Balance</div>
-                        <div className="account-balance tabular">
-                          {formatCurrency(acc.current_balance)}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        onClick={() => onSelectAccount(acc.id)}
-                      >
-                        View expenses
-                        <ChevronRight size={14} />
-                      </button>
-                    </div>
-                  </div>
+                  <WalletCardTile
+                    key={acc.id}
+                    name={acc.name}
+                    institutionName={acc.institution_name}
+                    mask={acc.mask}
+                    accountType={acc.type}
+                    amount={acc.current_balance}
+                    amountLabel="Current Balance"
+                    subLabel="Expenses"
+                    onClick={() => onSelectAccount(acc.id)}
+                  />
                 ))}
               </div>
             </div>
@@ -201,42 +176,19 @@ export function AccountsPage({
           {checkingAccounts.length > 0 && (
             <div className="account-section">
               <h2 className="section-label">Checking Accounts ({checkingAccounts.length})</h2>
-              <div className="accounts-grid">
+              <div className="wallet-cards-grid wallet-cards-grid-lg">
                 {checkingAccounts.map((acc) => (
-                  <div key={acc.id} className="card account-card">
-                    <div className="account-card-top">
-                      <div>
-                        <div className="account-name">{acc.name}</div>
-                        <div className="account-sub">
-                          {acc.institution_name} • •••• {acc.mask}
-                        </div>
-                      </div>
-                      <Landmark size={18} color="var(--checking-color)" />
-                    </div>
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'flex-end',
-                        justifyContent: 'space-between',
-                        gap: 10,
-                      }}
-                    >
-                      <div>
-                        <div className="card-meta">Available Balance</div>
-                        <div className="account-balance tabular">
-                          {formatCurrency(acc.current_balance)}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        onClick={() => onSelectAccount(acc.id)}
-                      >
-                        View expenses
-                        <ChevronRight size={14} />
-                      </button>
-                    </div>
-                  </div>
+                  <WalletCardTile
+                    key={acc.id}
+                    name={acc.name}
+                    institutionName={acc.institution_name}
+                    mask={acc.mask}
+                    accountType={acc.type}
+                    amount={acc.current_balance}
+                    amountLabel="Available Balance"
+                    subLabel="Expenses"
+                    onClick={() => onSelectAccount(acc.id)}
+                  />
                 ))}
               </div>
             </div>

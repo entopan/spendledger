@@ -1,125 +1,129 @@
 :root {
-  --bg-canvas: #f8fafc;
+  /* Apple Wallet Native — True iOS Grouped Light Mode */
+  --bg-canvas: #f2f2f7;
   --bg-surface: #ffffff;
-  --bg-subtle: #f1f5f9;
-  --bg-hover: #f8fafc;
-  --bg-header: rgba(248, 250, 252, 0.94);
-  --bg-bottom-nav: rgba(255, 255, 255, 0.95);
+  --bg-subtle: #ebebf0;
+  --bg-hover: #f5f5f8;
+  --bg-header: rgba(242, 242, 247, 0.84);
+  --bg-bottom-nav: rgba(255, 255, 255, 0.86);
 
-  --ink-primary: #0f172a;
-  --ink-secondary: #475569;
-  --ink-muted: #64748b;
+  --ink-primary: #000000;
+  --ink-secondary: #3c3c43;
+  --ink-muted: #6e6e73;
 
-  --accent: #2563eb;
-  --accent-hover: #1d4ed8;
+  --accent: #111111;
+  --accent-hover: #2c2c2e;
   --accent-foreground: #ffffff;
-  --accent-soft: rgba(37, 99, 235, 0.1);
-  --accent-ink: #1d4ed8;
-  --accent-ring: rgba(37, 99, 235, 0.16);
+  --accent-soft: rgba(17, 17, 17, 0.08);
+  --accent-ink: #111111;
+  --accent-ring: rgba(17, 17, 17, 0.14);
 
-  --credit-color: #2563eb;
-  --checking-color: #10b981;
+  --credit-color: #007aff;
+  --checking-color: #34c759;
 
-  --warn-bg: rgba(245, 158, 11, 0.14);
-  --warn-ink: #b45309;
-  --danger: #dc2626;
-  --danger-bg: rgba(239, 68, 68, 0.1);
-  --danger-hover: rgba(239, 68, 68, 0.18);
+  --warn-bg: rgba(255, 149, 0, 0.14);
+  --warn-ink: #b25000;
+  --danger: #ff3b30;
+  --danger-bg: rgba(255, 59, 48, 0.11);
+  --danger-hover: rgba(255, 59, 48, 0.18);
 
-  --conf-low-bg: rgba(239, 68, 68, 0.1);
-  --conf-low-ink: #dc2626;
-  --conf-mid-bg: rgba(245, 158, 11, 0.13);
-  --conf-mid-ink: #b45309;
-  --conf-high-bg: rgba(16, 185, 129, 0.13);
-  --conf-high-ink: #047857;
-  --track-muted: rgba(15, 23, 42, 0.12);
+  --conf-low-bg: rgba(255, 59, 48, 0.11);
+  --conf-low-ink: #d70015;
+  --conf-mid-bg: rgba(255, 149, 0, 0.14);
+  --conf-mid-ink: #b25000;
+  --conf-high-bg: rgba(52, 199, 89, 0.14);
+  --conf-high-ink: #15803d;
+  --track-muted: rgba(60, 60, 67, 0.12);
 
-  --channel-bg: #f1f5f9;
-  --channel-ink: #334155;
-  --left-btn-border: rgba(37, 99, 235, 0.28);
-  --left-btn-ink: #1d4ed8;
-  --left-btn-hover: rgba(37, 99, 235, 0.08);
-  --stamp-left-bg: #0284c7;
-  --stamp-down-bg: #0f172a;
+  --channel-bg: #ebebf0;
+  --channel-ink: #3c3c43;
+  --left-btn-border: rgba(0, 122, 255, 0.3);
+  --left-btn-ink: #0066d6;
+  --left-btn-hover: rgba(0, 122, 255, 0.09);
+  --stamp-left-bg: #007aff;
+  --stamp-down-bg: #111111;
   --stamp-down-ink: #ffffff;
 
-  --toast-bg: #0f172a;
-  --toast-ink: #f8fafc;
-  --overlay-bg: rgba(15, 23, 42, 0.45);
+  --toast-bg: #1c1c1e;
+  --toast-ink: #ffffff;
+  --overlay-bg: rgba(0, 0, 0, 0.42);
 
-  --border-hairline: #e2e8f0;
-  --border-strong: #cbd5e1;
+  --border-hairline: rgba(60, 60, 67, 0.11);
+  --border-strong: rgba(60, 60, 67, 0.22);
 
-  --radius-sm: 8px;
-  --radius-md: 16px;
-  --radius-lg: 20px;
+  --radius-sm: 11px;
+  --radius-md: 20px;
+  --radius-lg: 24px;
   --radius-pill: 999px;
 
-  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04);
-  --shadow-swipe: 0 6px 24px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.05);
-  --shadow-modal: 0 20px 50px rgba(15, 23, 42, 0.2);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 14px rgba(0, 0, 0, 0.025);
+  --shadow-dock: 0 10px 30px rgba(0, 0, 0, 0.11), 0 1px 3px rgba(0, 0, 0, 0.06);
+  --shadow-swipe: 0 8px 28px rgba(0, 0, 0, 0.09), 0 1px 3px rgba(0, 0, 0, 0.05);
+  --shadow-modal: 0 24px 60px rgba(0, 0, 0, 0.22);
 
   --sidebar-width: 248px;
-  --bottom-nav-height: 66px;
-  --font-display: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-body: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  --bottom-nav-height: 78px;
+  --font-display: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Plus Jakarta Sans', sans-serif;
+  --font-body: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif;
 }
 
 :root[data-theme='dark'] {
-  --bg-canvas: #09090b;
-  --bg-surface: #141417;
-  --bg-subtle: #1f1f24;
-  --bg-hover: #25252c;
-  --bg-header: rgba(9, 9, 11, 0.92);
-  --bg-bottom-nav: rgba(20, 20, 23, 0.95);
+  /* Apple Wallet Native — Pure OLED True Black Dark Mode */
+  --bg-canvas: #000000;
+  --bg-surface: #1c1c1e;
+  --bg-subtle: #2c2c2e;
+  --bg-hover: #262629;
+  --bg-header: rgba(0, 0, 0, 0.82);
+  --bg-bottom-nav: rgba(28, 28, 30, 0.86);
 
-  --ink-primary: #fafafa;
-  --ink-secondary: #a1a1aa;
-  --ink-muted: #71717a;
+  --ink-primary: #ffffff;
+  --ink-secondary: rgba(235, 235, 245, 0.78);
+  --ink-muted: #8e8e93;
 
-  --accent: #3b82f6;
-  --accent-hover: #2563eb;
-  --accent-foreground: #ffffff;
-  --accent-soft: rgba(59, 130, 246, 0.16);
-  --accent-ink: #93c5fd;
-  --accent-ring: rgba(59, 130, 246, 0.25);
+  --accent: #ffffff;
+  --accent-hover: #e5e5ea;
+  --accent-foreground: #000000;
+  --accent-soft: rgba(255, 255, 255, 0.12);
+  --accent-ink: #ffffff;
+  --accent-ring: rgba(255, 255, 255, 0.22);
 
-  --credit-color: #3b82f6;
-  --checking-color: #10b981;
+  --credit-color: #0a84ff;
+  --checking-color: #30d158;
 
-  --warn-bg: rgba(251, 191, 36, 0.14);
-  --warn-ink: #fbbf24;
-  --danger: #f87171;
-  --danger-bg: rgba(248, 113, 113, 0.14);
-  --danger-hover: rgba(248, 113, 113, 0.22);
+  --warn-bg: rgba(255, 159, 10, 0.16);
+  --warn-ink: #ff9f0a;
+  --danger: #ff453a;
+  --danger-bg: rgba(255, 69, 58, 0.16);
+  --danger-hover: rgba(255, 69, 58, 0.24);
 
-  --conf-low-bg: rgba(248, 113, 113, 0.14);
-  --conf-low-ink: #f87171;
-  --conf-mid-bg: rgba(251, 191, 36, 0.14);
-  --conf-mid-ink: #fbbf24;
-  --conf-high-bg: rgba(52, 211, 153, 0.14);
-  --conf-high-ink: #34d399;
+  --conf-low-bg: rgba(255, 69, 58, 0.16);
+  --conf-low-ink: #ff453a;
+  --conf-mid-bg: rgba(255, 159, 10, 0.16);
+  --conf-mid-ink: #ff9f0a;
+  --conf-high-bg: rgba(48, 209, 88, 0.16);
+  --conf-high-ink: #30d158;
   --track-muted: rgba(255, 255, 255, 0.14);
 
-  --channel-bg: rgba(255, 255, 255, 0.08);
-  --channel-ink: #d4d4d8;
-  --left-btn-border: rgba(96, 165, 250, 0.32);
-  --left-btn-ink: #93c5fd;
-  --left-btn-hover: rgba(59, 130, 246, 0.14);
-  --stamp-left-bg: #0284c7;
-  --stamp-down-bg: #27272a;
-  --stamp-down-ink: #fafafa;
+  --channel-bg: rgba(255, 255, 255, 0.09);
+  --channel-ink: #ebebf5;
+  --left-btn-border: rgba(10, 132, 255, 0.36);
+  --left-btn-ink: #64d2ff;
+  --left-btn-hover: rgba(10, 132, 255, 0.16);
+  --stamp-left-bg: #0a84ff;
+  --stamp-down-bg: #2c2c2e;
+  --stamp-down-ink: #ffffff;
 
-  --toast-bg: #fafafa;
-  --toast-ink: #09090b;
-  --overlay-bg: rgba(0, 0, 0, 0.65);
+  --toast-bg: #ffffff;
+  --toast-ink: #000000;
+  --overlay-bg: rgba(0, 0, 0, 0.72);
 
-  --border-hairline: rgba(255, 255, 255, 0.09);
-  --border-strong: rgba(255, 255, 255, 0.16);
+  --border-hairline: rgba(255, 255, 255, 0.1);
+  --border-strong: rgba(255, 255, 255, 0.19);
 
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35);
-  --shadow-swipe: 0 10px 30px rgba(0, 0, 0, 0.45);
-  --shadow-modal: 0 24px 60px rgba(0, 0, 0, 0.65);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-dock: 0 12px 32px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --shadow-swipe: 0 12px 32px rgba(0, 0, 0, 0.55);
+  --shadow-modal: 0 28px 64px rgba(0, 0, 0, 0.78);
 }
 
 *,
@@ -264,23 +268,25 @@ button:focus-visible {
   width: 100%;
   max-width: 1120px;
   margin: 0 auto;
-  padding: 20px 16px calc(var(--bottom-nav-height) + env(safe-area-inset-bottom) + 28px);
+  padding: 20px 16px calc(var(--bottom-nav-height) + env(safe-area-inset-bottom) + 36px);
 }
 
 .bottom-nav {
   position: fixed;
-  left: 0;
-  right: 0;
-  bottom: 0;
+  left: 10px;
+  right: 10px;
+  bottom: max(10px, env(safe-area-inset-bottom));
   z-index: 40;
   background: var(--bg-bottom-nav);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border-top: 1px solid var(--border-hairline);
+  backdrop-filter: blur(24px) saturate(190%);
+  -webkit-backdrop-filter: blur(24px) saturate(190%);
+  border: 1px solid var(--border-hairline);
+  border-radius: 26px;
+  box-shadow: var(--shadow-dock);
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 1px;
-  padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
+  gap: 2px;
+  padding: 6px;
 }
 
 .bottom-nav-btn {
@@ -298,8 +304,12 @@ button:focus-visible {
   font-weight: 500;
   letter-spacing: -0.01em;
   cursor: pointer;
-  border-radius: 12px;
-  transition: color 0.16s ease, background-color 0.16s ease;
+  border-radius: 20px;
+  transition: color 0.16s ease, background-color 0.16s ease, transform 0.12s ease;
+}
+
+.bottom-nav-btn:active {
+  transform: scale(0.94);
 }
 
 .bottom-nav-label {
@@ -312,7 +322,7 @@ button:focus-visible {
 
 .bottom-nav-btn.active {
   color: var(--accent);
-  background: var(--bg-subtle);
+  background: var(--accent-soft);
   font-weight: 700;
 }
 
@@ -484,7 +494,7 @@ button:focus-visible {
 
 .btn-primary {
   background: var(--accent);
-  color: #ffffff;
+  color: var(--accent-foreground);
 }
 
 .btn-primary:hover:not(:disabled) {
@@ -650,9 +660,9 @@ button:focus-visible {
 
 .split-row {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 12px;
-  padding-top: 16px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding-top: 14px;
   border-top: 1px solid var(--border-hairline);
 }
 
@@ -660,30 +670,40 @@ button:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
 }
 
 .split-stat-label {
   display: inline-flex;
-  align-items: flex-start;
-  gap: 6px;
-  font-size: 12.5px;
-  line-height: 1.35;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  line-height: 1.3;
   color: var(--ink-secondary);
+  white-space: nowrap;
 }
 
 .split-dot {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   flex-shrink: 0;
-  margin-top: 4px;
 }
 
 .split-stat-val {
   font-family: var(--font-display);
-  font-size: 19px;
+  font-size: 16px;
   font-weight: 700;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.025em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (min-width: 520px) {
+  .split-stat-val {
+    font-size: 19px;
+  }
 }
 
 /* ---------- Category Breakdown & Donut ---------- */
@@ -3008,5 +3028,342 @@ button:focus-visible {
 .recurring-inactive-hint:hover {
   background: var(--bg-subtle);
 }
+
+/* ---------- Apple Wallet Native — Visual Craft & Components ---------- */
+.mobile-header {
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+}
+
+.page-title {
+  letter-spacing: -0.03em;
+}
+
+.hero-amount {
+  letter-spacing: -0.04em;
+}
+
+.btn {
+  border-radius: 14px;
+  transition: background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease,
+    transform 0.12s ease, opacity 0.15s ease;
+}
+
+.btn:active:not(:disabled) {
+  transform: scale(0.975);
+}
+
+.btn-primary {
+  border-radius: var(--radius-pill);
+}
+
+.btn-sm {
+  border-radius: var(--radius-pill);
+}
+
+.icon-btn {
+  border-radius: var(--radius-pill);
+  transition: background-color 0.15s ease, color 0.15s ease, transform 0.12s ease;
+}
+
+.icon-btn:active {
+  transform: scale(0.93);
+}
+
+.segmented {
+  border-radius: 12px;
+  padding: 3px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+}
+
+.segmented-btn {
+  border-radius: 9px;
+  transition: background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.segmented-btn.active {
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 0.5px 1px rgba(0, 0, 0, 0.06);
+}
+
+:root[data-theme='dark'] .segmented-btn.active {
+  background: #3a3a3c;
+  color: #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+
+.date-group-header {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+  padding-left: 6px;
+}
+
+.tx-list-card {
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-card);
+}
+
+.tx-row {
+  transition: background-color 0.14s ease, transform 0.12s ease;
+}
+
+.tx-row:active {
+  background: var(--bg-subtle);
+}
+
+.tx-amount.credit-offset {
+  color: var(--conf-high-ink);
+}
+
+/* Apple Card Stacked Category Spend Bar */
+.hero-category-bar {
+  display: flex;
+  align-items: stretch;
+  gap: 3px;
+  height: 9px;
+  margin: 0;
+  padding: 0;
+  border-radius: var(--radius-pill);
+  overflow: hidden;
+}
+
+.hero-category-seg {
+  border: none;
+  padding: 0;
+  height: 100%;
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+
+.hero-category-seg:hover {
+  transform: scaleY(1.18);
+}
+
+.split-stat-unit {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-muted);
+  margin-left: 1px;
+}
+
+/* Merchant & Category Monogram Avatars */
+.merchant-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-family: var(--font-display);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  user-select: none;
+}
+
+.merchant-avatar-md {
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  font-size: 12.5px;
+}
+
+.merchant-avatar-sm {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  font-size: 10.5px;
+}
+
+/* Apple Wallet Metallic Card Tiles */
+.wallet-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(156px, 1fr));
+  gap: 10px;
+}
+
+.wallet-cards-grid-lg {
+  grid-template-columns: repeat(auto-fill, minmax(256px, 1fr));
+  gap: 14px;
+}
+
+.wallet-card-tile {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 18px;
+  width: 100%;
+  min-width: 0;
+  padding: 16px 16px 15px;
+  border-radius: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  text-align: left;
+  cursor: pointer;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+.wallet-card-tile:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+.wallet-card-tile:active {
+  transform: scale(0.975);
+}
+
+.wallet-card-compact {
+  gap: 14px;
+  padding: 13px 13px 12px;
+  border-radius: 16px;
+}
+
+.wallet-card-sheen {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(circle at 88% 12%, rgba(255, 255, 255, 0.2), transparent 52%);
+}
+
+/* Distinct card finishes */
+.wallet-finish-bilt {
+  background: linear-gradient(145deg, #1c1c1f 0%, #0d0d0f 60%, #19191d 100%);
+  color: #f5f5f7;
+}
+
+.wallet-finish-platinum {
+  background: linear-gradient(135deg, #e5e7eb 0%, #cbd5e1 48%, #9ca3af 100%);
+  color: #111827;
+  border-color: rgba(17, 24, 39, 0.14);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.65);
+}
+
+.wallet-finish-gold {
+  background: linear-gradient(135deg, #e7cfa1 0%, #cfa967 55%, #b68942 100%);
+  color: #1c1509;
+  border-color: rgba(28, 21, 9, 0.12);
+}
+
+.wallet-finish-sapphire {
+  background: linear-gradient(140deg, #172554 0%, #1e3a8a 52%, #0f172a 100%);
+  color: #f8fafc;
+}
+
+.wallet-finish-checking {
+  background: linear-gradient(140deg, #134e4a 0%, #0f3d39 55%, #0a2926 100%);
+  color: #f0fdfa;
+}
+
+.wallet-finish-graphite {
+  background: linear-gradient(145deg, #2c2c2e 0%, #1c1c1e 60%, #111113 100%);
+  color: #f5f5f7;
+}
+
+.wallet-card-top {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wallet-card-brand {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.wallet-card-inst {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  opacity: 0.72;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wallet-card-name {
+  font-family: var(--font-display);
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wallet-card-compact .wallet-card-name {
+  font-size: 13px;
+}
+
+.wallet-card-icon-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  opacity: 0.8;
+}
+
+.wallet-card-mask {
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.wallet-card-bottom {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wallet-card-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  opacity: 0.72;
+}
+
+.wallet-card-amount {
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.15;
+  margin-top: 2px;
+}
+
+.wallet-card-compact .wallet-card-amount {
+  font-size: 17.5px;
+}
+
+.wallet-card-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0.8;
+  font-size: 11.5px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.wallet-card-sub {
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+@media (max-width: 839px) {
+  .main-content {
+    padding: 12px 14px calc(var(--bottom-nav-height) + env(safe-area-inset-bottom) + 34px);
+  }
+}
+
 
 
