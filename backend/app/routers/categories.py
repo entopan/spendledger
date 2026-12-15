@@ -1,15 +1,16 @@
 import sqlite3
 import uuid
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
 from app.database import get_db
 from app.models import CategoryCreate, CategoryOut, CategoryUpdate
+from app.security import CurrentUser, get_current_user
 
 router = APIRouter(prefix="/api/categories", tags=["categories"])
 
 
 @router.get("", response_model=list[CategoryOut])
-def list_categories():
+def list_categories(current_user: CurrentUser = Depends(get_current_user)):
     with get_db() as conn:
         rows = conn.execute(
             """
@@ -21,10 +22,13 @@ def list_categories():
                 COUNT(CASE WHEN t.is_transfer = 0 THEN t.id END) AS tx_count,
                 COALESCE(SUM(CASE WHEN t.is_transfer = 0 THEN t.amount ELSE 0.0 END), 0.0) AS total_spend
             FROM categories c
-            LEFT JOIN transactions t ON t.category_id = c.id
+            LEFT JOIN transactions t
+              ON t.category_id = c.id AND t.user_id = c.user_id
+            WHERE c.user_id = ?
             GROUP BY c.id, c.name, c.color, c.sort_order
             ORDER BY c.sort_order ASC, c.name ASC
-            """
+            """,
+            (current_user.id,),
         ).fetchall()
 
     return [
@@ -41,15 +45,24 @@ def list_categories():
 
 
 @router.post("", response_model=CategoryOut, status_code=201)
-def create_category(payload: CategoryCreate):
+def create_category(
+    payload: CategoryCreate,
+    current_user: CurrentUser = Depends(get_current_user),
+):
     cat_id = f"cat_{uuid.uuid4().hex[:8]}"
     name = payload.name.strip()
     with get_db() as conn:
-        max_order = conn.execute("SELECT COALESCE(MAX(sort_order), 0) AS m FROM categories").fetchone()["m"]
+        max_order = conn.execute(
+            "SELECT COALESCE(MAX(sort_order), 0) AS m FROM categories WHERE user_id = ?",
+            (current_user.id,),
+        ).fetchone()["m"]
         try:
             conn.execute(
-                "INSERT INTO categories (id, name, color, sort_order) VALUES (?, ?, ?, ?)",
-                (cat_id, name, payload.color, int(max_order) + 1),
+                """
+                INSERT INTO categories (id, user_id, name, color, sort_order, is_default_other)
+                VALUES (?, ?, ?, ?, ?, 0)
+                """,
+                (cat_id, current_user.id, name, payload.color, int(max_order) + 1),
             )
         except sqlite3.IntegrityError as exc:
             raise HTTPException(status_code=409, detail=f"Category '{name}' already exists.") from exc
@@ -58,9 +71,16 @@ def create_category(payload: CategoryCreate):
 
 
 @router.patch("/{category_id}", response_model=CategoryOut)
-def update_category(category_id: str, payload: CategoryUpdate):
+def update_category(
+    category_id: str,
+    payload: CategoryUpdate,
+    current_user: CurrentUser = Depends(get_current_user),
+):
     with get_db() as conn:
-        existing = conn.execute("SELECT * FROM categories WHERE id = ?", (category_id,)).fetchone()
+        existing = conn.execute(
+            "SELECT * FROM categories WHERE id = ? AND user_id = ?",
+            (category_id, current_user.id),
+        ).fetchone()
         if not existing:
             raise HTTPException(status_code=404, detail="Category not found.")
 
@@ -68,8 +88,8 @@ def update_category(category_id: str, payload: CategoryUpdate):
         new_color = payload.color if payload.color is not None else existing["color"]
         try:
             conn.execute(
-                "UPDATE categories SET name = ?, color = ? WHERE id = ?",
-                (new_name, new_color, category_id),
+                "UPDATE categories SET name = ?, color = ? WHERE id = ? AND user_id = ?",
+                (new_name, new_color, category_id, current_user.id),
             )
         except sqlite3.IntegrityError as exc:
             raise HTTPException(status_code=409, detail=f"Category '{new_name}' already exists.") from exc
@@ -79,9 +99,10 @@ def update_category(category_id: str, payload: CategoryUpdate):
             SELECT
                 COUNT(CASE WHEN is_transfer = 0 THEN id END) AS tx_count,
                 COALESCE(SUM(CASE WHEN is_transfer = 0 THEN amount ELSE 0.0 END), 0.0) AS total_spend
-            FROM transactions WHERE category_id = ?
+            FROM transactions
+            WHERE category_id = ? AND user_id = ?
             """,
-            (category_id,),
+            (category_id, current_user.id),
         ).fetchone()
 
     return CategoryOut(
@@ -95,29 +116,49 @@ def update_category(category_id: str, payload: CategoryUpdate):
 
 
 @router.delete("/{category_id}", status_code=204)
-def delete_category(category_id: str):
-    if category_id == "cat_other":
-        raise HTTPException(status_code=400, detail="The default 'Other' category cannot be deleted.")
-
+def delete_category(
+    category_id: str,
+    current_user: CurrentUser = Depends(get_current_user),
+):
     with get_db() as conn:
-        existing = conn.execute("SELECT id FROM categories WHERE id = ?", (category_id,)).fetchone()
+        existing = conn.execute(
+            "SELECT id, is_default_other FROM categories WHERE id = ? AND user_id = ?",
+            (category_id, current_user.id),
+        ).fetchone()
         if not existing:
             raise HTTPException(status_code=404, detail="Category not found.")
 
-        # Safely reassign any transactions to 'Other' before deleting.
+        if existing["is_default_other"]:
+            raise HTTPException(
+                status_code=400, detail="The default 'Other' category cannot be deleted."
+            )
+
+        # Safely reassign this user's transactions to their own 'Other' category before deleting.
         fallback = conn.execute(
-            "SELECT id FROM categories WHERE id = 'cat_other' OR LOWER(name) = 'other' LIMIT 1"
+            """
+            SELECT id FROM categories
+            WHERE user_id = ? AND (is_default_other = 1 OR LOWER(name) = 'other')
+            LIMIT 1
+            """,
+            (current_user.id,),
         ).fetchone()
         if not fallback:
             fallback = conn.execute(
-                "SELECT id FROM categories WHERE id != ? LIMIT 1", (category_id,)
+                "SELECT id FROM categories WHERE user_id = ? AND id != ? LIMIT 1",
+                (current_user.id, category_id),
             ).fetchone()
         if not fallback:
             raise HTTPException(status_code=400, detail="Cannot delete the last remaining category.")
 
         conn.execute(
-            "UPDATE transactions SET category_id = ? WHERE category_id = ?",
-            (fallback["id"], category_id),
+            "UPDATE transactions SET category_id = ? WHERE category_id = ? AND user_id = ?",
+            (fallback["id"], category_id, current_user.id),
         )
-        conn.execute("DELETE FROM merchant_rules WHERE category_id = ?", (category_id,))
-        conn.execute("DELETE FROM categories WHERE id = ?", (category_id,))
+        conn.execute(
+            "DELETE FROM merchant_rules WHERE category_id = ? AND user_id = ?",
+            (category_id, current_user.id),
+        )
+        conn.execute(
+            "DELETE FROM categories WHERE id = ? AND user_id = ?",
+            (category_id, current_user.id),
+        )

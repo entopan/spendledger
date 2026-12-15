@@ -1,4 +1,4 @@
-"""Single-user authentication, signed cookie sessions, rate limiting, and at-rest secret encryption."""
+"""Multi-user email OTP & session authentication, rate limiting, and at-rest secret encryption."""
 
 from __future__ import annotations
 
@@ -9,16 +9,19 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import sys
 import time
 from collections import defaultdict, deque
+from dataclasses import dataclass
 from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
-from fastapi import HTTPException, Request, status
+from fastapi import Depends, HTTPException, Request, status
 
 from app.config import settings
+from app.database import DEFAULT_OWNER_EMAIL, OWNER_USER_ID, get_db
 
 SESSION_COOKIE_NAME = "spendledger_session"
 ENCRYPTED_PREFIX = "enc:v1:"
@@ -28,6 +31,25 @@ SCRYPT_R = 8
 SCRYPT_P = 1
 SCRYPT_DKLEN = 32
 SCRYPT_MAXMEM = 64 * 1024 * 1024
+
+EMAIL_REGEX = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
+
+
+@dataclass(frozen=True)
+class CurrentUser:
+    id: str
+    email: str
+    display_name: str
+    role: str  # "admin" | "member"
+
+
+def normalize_email(raw: str) -> str:
+    return raw.strip().lower()
+
+
+def is_valid_email(raw: str) -> bool:
+    email = normalize_email(raw)
+    return bool(email and len(email) <= 254 and EMAIL_REGEX.match(email))
 
 
 def _b64url_encode(raw: bytes) -> str:
@@ -89,6 +111,11 @@ def generate_access_token() -> str:
     return f"sl_{secrets.token_urlsafe(32)}"
 
 
+def generate_otp_code() -> str:
+    """Generate a cryptographically random 6-digit numeric login passcode."""
+    return f"{secrets.randbelow(1_000_000):06d}"
+
+
 def _timing_safe_eq(a: str, b: str) -> bool:
     da = hashlib.sha256(a.encode("utf-8")).digest()
     db = hashlib.sha256(b.encode("utf-8")).digest()
@@ -96,18 +123,18 @@ def _timing_safe_eq(a: str, b: str) -> bool:
 
 
 def verify_credentials(token: str = "", username: str = "", password: str = "") -> bool:
-    """Validate access token (primary) or optional user/password credentials in constant time."""
+    """Validate legacy access token or user/password credentials in constant time."""
     supplied_secret = (token or password).strip()
     if not supplied_secret:
         return False
 
-    # 1. Access token mode (primary)
+    # 1. Access token mode
     if settings.access_token_hash.strip():
         return verify_scrypt_hash(supplied_secret, settings.access_token_hash)
     if settings.access_token.strip():
         return _timing_safe_eq(supplied_secret, settings.access_token.strip())
 
-    # 2. Password mode (backward-compatible / future user+password support)
+    # 2. Password mode
     pw_ok = False
     if settings.auth_password_hash.strip():
         pw_ok = verify_scrypt_hash(supplied_secret, settings.auth_password_hash)
@@ -124,7 +151,7 @@ def verify_credentials(token: str = "", username: str = "", password: str = "") 
 
 
 def credential_fingerprint() -> str:
-    """Short fingerprint of active credentials so rotating the token invalidates old cookies."""
+    """Short fingerprint of active legacy credentials so rotating tokens invalidates old cookies."""
     material = "|".join(
         [
             settings.access_token_hash.strip(),
@@ -171,6 +198,19 @@ def get_session_secret() -> bytes:
     return hashlib.sha256(raw.encode("utf-8")).digest()
 
 
+def hash_otp_code(email: str, code: str) -> str:
+    """Return an HMAC-SHA256 hex digest of a login passcode bound to its email."""
+    normalized = normalize_email(email)
+    msg = f"otp:v1:{normalized}:{code.strip()}".encode("utf-8")
+    return hmac.new(get_session_secret(), msg, hashlib.sha256).hexdigest()
+
+
+def verify_otp_code_hash(email: str, code: str, expected_hash: str) -> bool:
+    """Constant-time verification of a 6-digit OTP against its stored digest."""
+    actual = hash_otp_code(email, code)
+    return hmac.compare_digest(actual, expected_hash)
+
+
 def get_fernet() -> Fernet:
     raw = settings.encryption_key.strip()
     if not raw:
@@ -207,16 +247,7 @@ def decrypt_secret(stored: str) -> str:
         ) from exc
 
 
-def create_session_token(username: str) -> str:
-    """Create a signed stateless session token valid for `session_max_age_days`."""
-    now = int(time.time())
-    max_age = max(1, settings.session_max_age_days) * 86400
-    payload = {
-        "sub": username or settings.auth_username.strip() or "owner",
-        "iat": now,
-        "exp": now + max_age,
-        "fp": credential_fingerprint(),
-    }
+def _sign_payload(payload: dict) -> str:
     payload_b64 = _b64url_encode(
         json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
     )
@@ -224,8 +255,7 @@ def create_session_token(username: str) -> str:
     return f"{payload_b64}.{_b64url_encode(sig)}"
 
 
-def verify_session_token(token: str | None) -> dict | None:
-    """Return decoded session payload if valid, unexpired, and matching active credentials."""
+def _decode_signed_payload(token: str | None) -> dict | None:
     if not token or "." not in token:
         return None
     parts = token.split(".", 1)
@@ -246,6 +276,79 @@ def verify_session_token(token: str | None) -> dict | None:
     if not isinstance(payload, dict):
         return None
     if int(payload.get("exp", 0)) <= int(time.time()):
+        return None
+    return payload
+
+
+def create_user_session_token(
+    user_id: str, email: str, role: str, session_version: int
+) -> str:
+    """Create a signed per-user session cookie token valid for `session_max_age_days`."""
+    now = int(time.time())
+    max_age = max(1, settings.session_max_age_days) * 86400
+    payload = {
+        "v": 2,
+        "uid": user_id,
+        "email": normalize_email(email),
+        "role": role,
+        "sv": int(session_version),
+        "iat": now,
+        "exp": now + max_age,
+    }
+    return _sign_payload(payload)
+
+
+def verify_user_session_token(token: str | None) -> CurrentUser | None:
+    """Verify a v2 user session token against HMAC signature, expiry, and live user status/version."""
+    payload = _decode_signed_payload(token)
+    if not payload or payload.get("v") != 2:
+        return None
+
+    uid = str(payload.get("uid") or "").strip()
+    if not uid:
+        return None
+
+    with get_db() as conn:
+        row = conn.execute(
+            """
+            SELECT id, email, display_name, role, is_active, session_version
+            FROM users
+            WHERE id = ?
+            """,
+            (uid,),
+        ).fetchone()
+
+    if not row or not row["is_active"]:
+        return None
+    if int(row["session_version"]) != int(payload.get("sv", -1)):
+        return None
+
+    return CurrentUser(
+        id=str(row["id"]),
+        email=str(row["email"]),
+        display_name=str(row["display_name"] or ""),
+        role=str(row["role"]),
+    )
+
+
+def create_session_token(username: str) -> str:
+    """Create a signed legacy single-user session token valid for `session_max_age_days`."""
+    now = int(time.time())
+    max_age = max(1, settings.session_max_age_days) * 86400
+    payload = {
+        "v": 1,
+        "sub": username or settings.auth_username.strip() or "owner",
+        "iat": now,
+        "exp": now + max_age,
+        "fp": credential_fingerprint(),
+    }
+    return _sign_payload(payload)
+
+
+def verify_session_token(token: str | None) -> dict | None:
+    """Return decoded legacy session payload if valid, unexpired, and matching active credentials."""
+    payload = _decode_signed_payload(token)
+    if not payload or payload.get("v") == 2:
         return None
     if not hmac.compare_digest(str(payload.get("fp", "")), credential_fingerprint()):
         return None
@@ -269,77 +372,162 @@ def get_client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
-class LoginRateLimiter:
-    """In-memory sliding-window brute-force limiter per client IP."""
+class SlidingWindowRateLimiter:
+    """In-memory sliding-window rate limiter keyed by arbitrary string (IP or email)."""
 
     def __init__(self, max_attempts: int = 5, window_seconds: int = 900) -> None:
         self.max_attempts = max_attempts
         self.window_seconds = window_seconds
-        self._failures: dict[str, deque[float]] = defaultdict(deque)
+        self._events: dict[str, deque[float]] = defaultdict(deque)
 
-    def _prune(self, ip: str, now: float) -> deque[float]:
-        bucket = self._failures[ip]
+    def _prune(self, key: str, now: float) -> deque[float]:
+        bucket = self._events[key]
         cutoff = now - self.window_seconds
         while bucket and bucket[0] <= cutoff:
             bucket.popleft()
         return bucket
 
-    def check_allowed(self, ip: str) -> tuple[bool, int]:
+    def check_allowed(self, key: str) -> tuple[bool, int]:
         now = time.monotonic()
-        bucket = self._prune(ip, now)
+        bucket = self._prune(key, now)
         if len(bucket) >= self.max_attempts:
             retry_after = max(1, int(self.window_seconds - (now - bucket[0])))
             return False, retry_after
         return True, 0
 
-    def record_failure(self, ip: str) -> None:
+    def record_failure(self, key: str) -> None:
         now = time.monotonic()
-        bucket = self._prune(ip, now)
+        bucket = self._prune(key, now)
         bucket.append(now)
 
-    def record_success(self, ip: str) -> None:
-        self._failures.pop(ip, None)
+    def record_event(self, key: str) -> None:
+        self.record_failure(key)
+
+    def record_success(self, key: str) -> None:
+        self._events.pop(key, None)
 
     def reset(self) -> None:
-        self._failures.clear()
+        self._events.clear()
 
 
-login_rate_limiter = LoginRateLimiter()
+# Backward-compatible name kept for existing tests & imports.
+LoginRateLimiter = SlidingWindowRateLimiter
+
+login_rate_limiter = SlidingWindowRateLimiter(max_attempts=5, window_seconds=900)
+otp_request_ip_limiter = SlidingWindowRateLimiter(max_attempts=10, window_seconds=900)
+otp_request_email_hourly_limiter = SlidingWindowRateLimiter(max_attempts=5, window_seconds=3600)
+otp_request_email_cooldown_limiter = SlidingWindowRateLimiter(max_attempts=1, window_seconds=60)
 
 
-def require_auth(request: Request) -> dict | None:
-    """FastAPI dependency protecting all financial API routes."""
+def reset_all_rate_limiters() -> None:
+    login_rate_limiter.reset()
+    otp_request_ip_limiter.reset()
+    otp_request_email_hourly_limiter.reset()
+    otp_request_email_cooldown_limiter.reset()
+
+
+def _load_owner_user() -> CurrentUser:
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT id, email, display_name, role FROM users WHERE id = ?",
+            (OWNER_USER_ID,),
+        ).fetchone()
+    if row:
+        return CurrentUser(
+            id=str(row["id"]),
+            email=str(row["email"]),
+            display_name=str(row["display_name"] or ""),
+            role=str(row["role"]),
+        )
+    return CurrentUser(
+        id=OWNER_USER_ID,
+        email=settings.owner_email.strip().lower() or DEFAULT_OWNER_EMAIL,
+        display_name="Owner",
+        role="admin",
+    )
+
+
+def get_misconfigured_message() -> str:
+    if settings.email_otp_enabled:
+        return (
+            "Outbound email delivery is required for Email Passcode login. "
+            "Set SPENDING_BREVO_API_KEY (recommended on Railway Hobby), SPENDING_RESEND_API_KEY, "
+            "or SPENDING_SMTP_HOST + SMTP credentials in your environment variables."
+        )
+    return (
+        "Authentication is required in production mode. "
+        "Set SPENDING_OWNER_EMAIL + email delivery credentials (recommended) or SPENDING_ACCESS_TOKEN_HASH."
+    )
+
+
+def resolve_authenticated_user(request: Request) -> CurrentUser | None:
+    """Resolve the currently signed-in user from the request cookie, or None if unauthenticated."""
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    if settings.auth_mode == "email_otp":
+        return verify_user_session_token(token)
+
+    # Legacy single-user token/password mode
+    session = verify_session_token(token)
+    if not session:
+        return None
+    return _load_owner_user()
+
+
+def get_current_user(request: Request) -> CurrentUser:
+    """FastAPI dependency protecting all financial API routes and returning the active CurrentUser."""
     if settings.auth_misconfigured:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=(
-                "An access token is required in production mode. "
-                "Set SPENDING_ACCESS_TOKEN_HASH (or SPENDING_ACCESS_TOKEN) before starting the server."
-            ),
+            detail=get_misconfigured_message(),
         )
     if not settings.auth_enabled:
-        return None
+        return _load_owner_user()
 
-    token = request.cookies.get(SESSION_COOKIE_NAME)
-    session = verify_session_token(token)
-    if not session:
+    user = resolve_authenticated_user(request)
+    if not user:
+        detail = (
+            "Please sign in with your registered email and passcode."
+            if settings.auth_mode == "email_otp"
+            else "Authentication required. Please unlock with your access token."
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication required. Please unlock with your access token.",
+            detail=detail,
         )
-    return session
+    return user
+
+
+def require_auth(request: Request) -> CurrentUser:
+    """Alias for get_current_user."""
+    return get_current_user(request)
+
+
+def require_admin(current_user: CurrentUser = Depends(get_current_user)) -> CurrentUser:
+    """FastAPI dependency restricting admin routes to active admin users."""
+    if current_user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin permissions are required for this action.",
+        )
+    return current_user
 
 
 def _cli() -> None:
     parser = argparse.ArgumentParser(
         prog="python -m app.security",
-        description="Generate SpendLedger access tokens, password hashes, and deployment secrets.",
+        description="Generate SpendLedger deployment secrets, access tokens, and password hashes.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
+    p_multi = sub.add_parser(
+        "generate-multiuser-env",
+        help="Generate Railway / Docker environment variables for multi-user Email + Passcode mode.",
+    )
+    p_multi.add_argument("--email", required=True, help="Primary owner/admin email address.")
+
     p_tok = sub.add_parser(
         "generate-token-env",
-        help="Generate a random access token and ready-to-paste Railway / Docker environment variables.",
+        help="Generate a legacy single-user random access token and Railway / Docker env vars.",
     )
     p_tok.add_argument("--token", help="Optional custom access token (omit to auto-generate).")
 
@@ -353,10 +541,28 @@ def _cli() -> None:
     p_env.add_argument("--password", help="Password to hash (omit to prompt securely).")
 
     args = parser.parse_args()
+    if args.command == "generate-multiuser-env":
+        owner = normalize_email(args.email)
+        if not is_valid_email(owner):
+            print("Error: please supply a valid email address.", file=sys.stderr)
+            sys.exit(1)
+        print("# Paste these variables into Railway -> Variables (fill in your Gmail App Password):")
+        print("SPENDING_AUTH_REQUIRED=true")
+        print(f"SPENDING_OWNER_EMAIL={owner}")
+        print("SPENDING_SMTP_HOST=smtp.gmail.com")
+        print("SPENDING_SMTP_PORT=587")
+        print(f"SPENDING_SMTP_USERNAME={owner}")
+        print("SPENDING_SMTP_PASSWORD=<your-16-char-gmail-app-password>")
+        print(f"SPENDING_SMTP_FROM_EMAIL={owner}")
+        print("SPENDING_SMTP_FROM_NAME=SpendLedger")
+        print(f"SPENDING_SESSION_SECRET={secrets.token_urlsafe(48)}")
+        print(f"SPENDING_ENCRYPTION_KEY={Fernet.generate_key().decode('ascii')}")
+        return
+
     if args.command == "generate-token-env":
         raw_token = args.token.strip() if args.token else generate_access_token()
         token_hash = hash_password(raw_token)
-        print(f"# Save this personal access token in your password manager (paste into SpendLedger login):")
+        print("# Save this personal access token in your password manager (paste into SpendLedger login):")
         print(f"ACCESS_TOKEN={raw_token}")
         print()
         print("# Paste these variables into Railway -> Variables:")

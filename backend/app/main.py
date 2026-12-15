@@ -8,8 +8,8 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
 from app.database import init_db
-from app.routers import accounts, auth, categories, summary, transactions
-from app.security import require_auth
+from app.routers import accounts, admin, auth, categories, summary, transactions
+from app.security import get_current_user
 
 
 @asynccontextmanager
@@ -20,7 +20,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title=settings.app_name,
-    version="0.2.0",
+    version="0.3.0",
     lifespan=lifespan,
     docs_url=None if settings.auth_enforced else "/docs",
     redoc_url=None if settings.auth_enforced else "/redoc",
@@ -56,12 +56,13 @@ def healthcheck():
     return {"status": "ok"}
 
 
-# Protected financial API endpoints
-auth_dependencies = [Depends(require_auth)]
+# Protected financial & admin API endpoints
+auth_dependencies = [Depends(get_current_user)]
 app.include_router(accounts.router, dependencies=auth_dependencies)
 app.include_router(transactions.router, dependencies=auth_dependencies)
 app.include_router(categories.router, dependencies=auth_dependencies)
 app.include_router(summary.router, dependencies=auth_dependencies)
+app.include_router(admin.router)
 
 
 # Optional single-container SPA static file hosting (used by root Dockerfile / Railway)

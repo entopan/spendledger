@@ -8,13 +8,31 @@ from app.database import get_db, init_db
 from app.main import app
 from app.providers.plaid_live import PlaidLiveProvider
 from app.routers import accounts as accounts_router
-from app.security import ENCRYPTED_PREFIX, generate_access_token, hash_password, login_rate_limiter
+from app.routers import auth as auth_router
+from app.security import (
+    ENCRYPTED_PREFIX,
+    encrypt_secret,
+    decrypt_secret,
+    generate_access_token,
+    hash_password,
+    login_rate_limiter,
+    reset_all_rate_limiters,
+)
 
 
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
     db_file = tmp_path / "test_spending.db"
     monkeypatch.setattr(settings, "db_path", str(db_file))
+    monkeypatch.setattr(settings, "owner_email", "")
+    monkeypatch.setattr(settings, "brevo_api_key", "")
+    monkeypatch.setattr(settings, "resend_api_key", "")
+    monkeypatch.setattr(settings, "email_from", "")
+    monkeypatch.setattr(settings, "smtp_host", "")
+    monkeypatch.setattr(settings, "smtp_username", "")
+    monkeypatch.setattr(settings, "smtp_password", "")
+    monkeypatch.setattr(settings, "smtp_from_email", "")
+    monkeypatch.setattr(settings, "allow_console_otp", False)
     monkeypatch.setattr(settings, "access_token_hash", "")
     monkeypatch.setattr(settings, "access_token", "")
     monkeypatch.setattr(settings, "auth_username", "")
@@ -24,7 +42,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "plaid_env", "sandbox")
     monkeypatch.setattr(settings, "session_secret", "test-session-secret-for-pytest-only")
     monkeypatch.setattr(settings, "encryption_key", "test-encryption-key-for-pytest-only")
-    login_rate_limiter.reset()
+    reset_all_rate_limiters()
     init_db(str(db_file))
     with TestClient(app) as c:
         yield c
@@ -819,5 +837,455 @@ def test_transactions_date_range_filtering_and_pagination(client: TestClient):
     # Invalid date format rejected cleanly with 422
     bad = client.get("/api/transactions?start_date=not-a-date")
     assert bad.status_code == 422
+
+
+def test_email_otp_login_rate_limits_and_fail_closed_in_production(
+    tmp_path, monkeypatch
+):
+    db_file = tmp_path / "otp_auth.db"
+    monkeypatch.setattr(settings, "db_path", str(db_file))
+    monkeypatch.setattr(settings, "owner_email", "alice@example.com")
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "plaid_env", "production")
+    monkeypatch.setattr(settings, "brevo_api_key", "")
+    monkeypatch.setattr(settings, "resend_api_key", "")
+    monkeypatch.setattr(settings, "email_from", "")
+    monkeypatch.setattr(settings, "smtp_host", "")
+    monkeypatch.setattr(settings, "smtp_username", "")
+    monkeypatch.setattr(settings, "smtp_password", "")
+    monkeypatch.setattr(settings, "smtp_from_email", "")
+    monkeypatch.setattr(settings, "allow_console_otp", True)
+    monkeypatch.setattr(settings, "session_secret", "otp-test-session-secret")
+    monkeypatch.setattr(settings, "encryption_key", "otp-test-encryption-key")
+    reset_all_rate_limiters()
+    init_db(str(db_file))
+
+    sent_emails: list[tuple[str, str, int]] = []
+
+    def fake_send(to_email: str, code: str, ttl_minutes: int) -> str:
+        sent_emails.append((to_email, code, ttl_minutes))
+        return "smtp"
+
+    monkeypatch.setattr(auth_router, "send_login_passcode", fake_send)
+
+    with TestClient(app) as c:
+        # Production MUST fail closed (503) if SMTP is missing, even if allow_console_otp=True.
+        st = c.get("/api/auth/status").json()
+        assert st["auth_mode"] == "email_otp"
+        assert st["misconfigured"] is True
+        assert c.get("/api/accounts").status_code == 503
+        assert c.post("/api/auth/request-code", json={"email": "alice@example.com"}).status_code == 503
+
+        # Configure SMTP -> now ready in email_otp mode; legacy token /login is disabled.
+        monkeypatch.setattr(settings, "smtp_host", "smtp.gmail.com")
+        monkeypatch.setattr(settings, "smtp_username", "alice@example.com")
+        monkeypatch.setattr(settings, "smtp_password", "fake-app-password")
+        assert c.post("/api/auth/login", json={"token": "sl_anything"}).status_code == 400
+
+        # Unregistered email gets neutral 200 without sending any email (no enumeration).
+        unreg = c.post("/api/auth/request-code", json={"email": "stranger@example.com"})
+        assert unreg.status_code == 200
+        assert len(sent_emails) == 0
+
+        # Registered owner gets a 6-digit code with exact 10-minute expiration; raw code is NOT stored.
+        assert settings.otp_ttl_minutes == 10
+        req = c.post("/api/auth/request-code", json={"email": "ALICE@EXAMPLE.COM"})
+        assert req.status_code == 200
+        assert len(sent_emails) == 1
+        target_email, code, ttl_sent = sent_emails[0]
+        assert target_email == "alice@example.com"
+        assert ttl_sent == 10
+        assert len(code) == 6 and code.isdigit()
+
+        with get_db(str(db_file)) as conn:
+            otp_row = conn.execute(
+                "SELECT code_hash, created_at, expires_at FROM email_passcodes WHERE email = 'alice@example.com'"
+            ).fetchone()
+            assert otp_row["code_hash"] != code
+            from datetime import datetime, timedelta
+
+            ttl_delta = datetime.fromisoformat(otp_row["expires_at"]) - datetime.fromisoformat(
+                otp_row["created_at"]
+            )
+            assert ttl_delta == timedelta(minutes=10)
+
+        # Immediate resend hits cooldown (429).
+        assert c.post("/api/auth/request-code", json={"email": "alice@example.com"}).status_code == 429
+
+        # Wrong code rejected with 401.
+        wrong_code = "000000" if code != "000000" else "999999"
+        assert c.post(
+            "/api/auth/verify-code", json={"email": "alice@example.com", "code": wrong_code}
+        ).status_code == 401
+
+        # Valid code (even spaced "123 456") succeeds and unlocks API.
+        spaced = f"{code[:3]} {code[3:]}"
+        verify = c.post("/api/auth/verify-code", json={"email": "alice@example.com", "code": spaced})
+        assert verify.status_code == 200
+        vbody = verify.json()
+        assert vbody["authenticated"] is True
+        assert vbody["user"]["email"] == "alice@example.com"
+        assert vbody["user"]["role"] == "admin"
+        assert c.get("/api/accounts").status_code == 200
+
+        # Replaying the same single-use code fails after logout.
+        c.post("/api/auth/logout")
+        assert c.get("/api/accounts").status_code == 401
+        assert c.post(
+            "/api/auth/verify-code", json={"email": "alice@example.com", "code": code}
+        ).status_code == 401
+
+        # A code past its 10-minute expiration window is rejected with 401 and burned.
+        reset_all_rate_limiters()
+        assert c.post("/api/auth/request-code", json={"email": "alice@example.com"}).status_code == 200
+        _, second_code, _ = sent_emails[-1]
+        from datetime import datetime, timedelta, timezone
+
+        expired_iso = (datetime.now(timezone.utc).replace(microsecond=0) - timedelta(seconds=1)).isoformat()
+        with get_db(str(db_file)) as conn:
+            conn.execute(
+                "UPDATE email_passcodes SET expires_at = ? WHERE email = 'alice@example.com' AND used_at IS NULL",
+                (expired_iso,),
+            )
+        exp_res = c.post(
+            "/api/auth/verify-code", json={"email": "alice@example.com", "code": second_code}
+        )
+        assert exp_res.status_code == 401
+        assert "expired" in exp_res.json()["detail"].lower()
+
+
+def test_multi_user_strict_data_isolation_and_admin_management(tmp_path, monkeypatch):
+    db_file = tmp_path / "multi_user.db"
+    monkeypatch.setattr(settings, "db_path", str(db_file))
+    monkeypatch.setattr(settings, "owner_email", "alice@example.com")
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "plaid_env", "sandbox")
+    monkeypatch.setattr(settings, "allow_console_otp", True)
+    monkeypatch.setattr(settings, "smtp_host", "")
+    monkeypatch.setattr(settings, "session_secret", "multi-user-session-secret")
+    monkeypatch.setattr(settings, "encryption_key", "multi-user-encryption-key")
+    reset_all_rate_limiters()
+    init_db(str(db_file))
+
+    sent: dict[str, str] = {}
+
+    def capture_send(to_email: str, code: str, ttl_minutes: int) -> str:
+        sent[to_email] = code
+        return "console"
+
+    monkeypatch.setattr(auth_router, "send_login_passcode", capture_send)
+
+    def sign_in(c: TestClient, email: str) -> None:
+        reset_all_rate_limiters()
+        assert c.post("/api/auth/request-code", json={"email": email}).status_code == 200
+        code = sent[email]
+        res = c.post("/api/auth/verify-code", json={"email": email, "code": code})
+        assert res.status_code == 200
+
+    with TestClient(app) as alice, TestClient(app) as bob:
+        # 1. Alice (admin) logs in, links mock bank, creates custom category, swipes a card.
+        sign_in(alice, "alice@example.com")
+        link_a = alice.post(
+            "/api/accounts/link",
+            json={
+                "provider_institution_id": "mock_atlas_bank",
+                "selected_account_ids": ["mock_acc_atlas_checking", "mock_acc_atlas_card"],
+            },
+        )
+        assert link_a.status_code == 201
+        alice_inst_id = link_a.json()["institution"]["id"]
+
+        alice_cat = alice.post("/api/categories", json={"name": "Pets", "color": "#2563EB"})
+        assert alice_cat.status_code == 201
+        alice_cat_id = alice_cat.json()["id"]
+
+        alice_txs = alice.get("/api/transactions?limit=500").json()
+        assert alice_txs["total_count"] > 20
+        alice_tx_id = alice_txs["items"][0]["id"]
+
+        alice_card = alice.get("/api/transactions/review-queue?limit=10").json()["items"][0]
+        assert alice.post(
+            f"/api/transactions/{alice_card['transaction']['id']}/swipe",
+            json={"direction": "right"},
+        ).status_code == 200
+
+        # 2. Alice registers Bob as a member via Admin API.
+        reg_bob = alice.post(
+            "/api/admin/users",
+            json={"email": "bob@example.com", "display_name": "Bob", "role": "member"},
+        )
+        assert reg_bob.status_code == 201
+        bob_id = reg_bob.json()["id"]
+
+        # 3. Bob signs in and sees a 100% isolated empty workspace.
+        sign_in(bob, "bob@example.com")
+        assert bob.get("/api/admin/users").status_code == 403
+        assert bob.get("/api/accounts").json() == []
+        assert bob.get("/api/transactions").json()["total_count"] == 0
+        assert bob.get("/api/summary?period=all").json()["total_spend"] == 0.0
+        assert bob.get("/api/transactions/review-queue").json()["total_unverified"] == 0
+        assert bob.get("/api/transactions/review-queue").json()["can_recover"] is False
+        bob_cats = [c["name"] for c in bob.get("/api/categories").json()]
+        assert "Pets" not in bob_cats
+        assert len(bob_cats) == 6
+
+        # 4. Zero IDOR: Bob cannot edit, swipe, sync, or unlink Alice's resources.
+        assert bob.patch(f"/api/transactions/{alice_tx_id}", json={"user_note": "hijack"}).status_code == 404
+        assert bob.post(
+            f"/api/transactions/{alice_tx_id}/swipe", json={"direction": "right"}
+        ).status_code == 404
+        assert bob.post(f"/api/accounts/{alice_inst_id}/sync").status_code == 404
+        assert bob.delete(f"/api/accounts/{alice_inst_id}").status_code == 404
+        assert bob.patch(f"/api/categories/{alice_cat_id}", json={"name": "Stolen"}).status_code == 404
+        assert bob.post("/api/transactions/swipe/recover").status_code == 404
+
+        # 5. Bob can link the exact same mock bank independently and swipe/recover without affecting Alice.
+        link_b = bob.post(
+            "/api/accounts/link",
+            json={
+                "provider_institution_id": "mock_atlas_bank",
+                "selected_account_ids": ["mock_acc_atlas_card"],
+            },
+        )
+        assert link_b.status_code == 201
+        bob_tx_id = bob.get("/api/transactions?limit=5").json()["items"][0]["id"]
+        # Bob cannot assign Alice's category ID to his own transaction.
+        assert bob.patch(
+            f"/api/transactions/{bob_tx_id}", json={"category_id": alice_cat_id}
+        ).status_code == 400
+
+        # 6. Admin revoking Bob's sessions immediately invalidates Bob's cookie.
+        revoke = alice.patch(f"/api/admin/users/{bob_id}", json={"revoke_sessions": True})
+        assert revoke.status_code == 200
+        assert bob.get("/api/accounts").status_code == 401
+
+        # 7. Admin disabling Bob prevents him from logging in again; Alice's data remains untouched.
+        disable = alice.patch(f"/api/admin/users/{bob_id}", json={"is_active": False})
+        assert disable.status_code == 200
+        sent.clear()
+        reset_all_rate_limiters()
+        alice.post("/api/auth/request-code", json={"email": "bob@example.com"})
+        assert "bob@example.com" not in sent
+        assert alice.get("/api/transactions?limit=500").json()["total_count"] == alice_txs["total_count"]
+
+
+def test_legacy_single_user_database_migrates_with_zero_data_loss(tmp_path, monkeypatch):
+    import sqlite3
+
+    legacy_db = tmp_path / "legacy_spending.db"
+    monkeypatch.setattr(settings, "db_path", str(legacy_db))
+    monkeypatch.setattr(settings, "owner_email", "owner@example.com")
+    monkeypatch.setattr(settings, "session_secret", "mig-session-secret")
+    monkeypatch.setattr(settings, "encryption_key", "mig-encryption-key")
+
+    enc_token = encrypt_secret("access-production-bilt-secret-token")
+
+    # Build a genuine pre-multi-user single-user SQLite database matching Railway's schema.
+    conn = sqlite3.connect(str(legacy_db))
+    conn.executescript(
+        """
+        CREATE TABLE institutions (
+            id TEXT PRIMARY KEY,
+            provider_item_id TEXT UNIQUE NOT NULL,
+            provider_institution_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            provider_type TEXT NOT NULL DEFAULT 'mock',
+            provider_access_token TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'connected',
+            error_message TEXT NOT NULL DEFAULT '',
+            sync_cursor TEXT,
+            last_synced_at TEXT,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE pending_link_sessions (
+            link_token TEXT PRIMARY KEY,
+            hosted_link_url TEXT NOT NULL,
+            mode TEXT NOT NULL DEFAULT 'new',
+            institution_id TEXT,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE accounts (
+            id TEXT PRIMARY KEY,
+            institution_id TEXT NOT NULL,
+            provider_account_id TEXT UNIQUE NOT NULL,
+            name TEXT NOT NULL,
+            mask TEXT NOT NULL,
+            type TEXT NOT NULL,
+            subtype TEXT NOT NULL,
+            current_balance REAL NOT NULL DEFAULT 0.0,
+            is_active INTEGER NOT NULL DEFAULT 1
+        );
+        CREATE TABLE categories (
+            id TEXT PRIMARY KEY,
+            name TEXT UNIQUE NOT NULL,
+            color TEXT NOT NULL,
+            sort_order INTEGER NOT NULL DEFAULT 100
+        );
+        CREATE TABLE transactions (
+            id TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL,
+            provider_tx_id TEXT UNIQUE NOT NULL,
+            date TEXT NOT NULL,
+            posted_date TEXT,
+            merchant_name TEXT NOT NULL,
+            raw_description TEXT NOT NULL,
+            amount REAL NOT NULL,
+            payment_channel TEXT NOT NULL DEFAULT 'card',
+            bank_category_code TEXT NOT NULL DEFAULT '',
+            bank_category_label TEXT NOT NULL DEFAULT '',
+            category_id TEXT NOT NULL,
+            category_confidence INTEGER NOT NULL DEFAULT 50,
+            rejected_category_ids TEXT NOT NULL DEFAULT '[]',
+            last_reviewed_at TEXT,
+            user_note TEXT NOT NULL DEFAULT '',
+            is_pending INTEGER NOT NULL DEFAULT 0,
+            is_transfer INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE merchant_rules (
+            merchant_key TEXT PRIMARY KEY,
+            category_id TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE swipe_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            tx_id TEXT NOT NULL,
+            direction TEXT NOT NULL,
+            merchant_key TEXT NOT NULL DEFAULT '',
+            affected_snapshots TEXT NOT NULL,
+            previous_rule_category_id TEXT,
+            created_at TEXT NOT NULL
+        );
+        """
+    )
+    conn.execute(
+        "INSERT INTO categories VALUES ('cat_groceries', 'Groceries', '#2D6A4F', 1)"
+    )
+    conn.execute(
+        "INSERT INTO categories VALUES ('cat_other', 'Other', '#64748B', 6)"
+    )
+    conn.execute(
+        "INSERT INTO categories VALUES ('cat_custom_coffee', 'Coffee', '#8B5E3C', 7)"
+    )
+    conn.execute(
+        """
+        INSERT INTO institutions VALUES (
+            'inst_bilt', 'item_bilt_1', 'ins_bilt', 'Bilt Rewards', 'plaid', ?,
+            'connected', '', 'cursor_abc', '2026-12-10T10:00:00+00:00', '2026-12-08T00:00:00+00:00'
+        )
+        """,
+        (enc_token,),
+    )
+    conn.execute(
+        """
+        INSERT INTO accounts VALUES (
+            'acc_bilt_1', 'inst_bilt', 'plaid_acc_1', 'Bilt Mastercard', '4242',
+            'credit', 'credit card', 1234.56, 1
+        )
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO transactions VALUES (
+            'tx_bilt_1', 'acc_bilt_1', 'plaid_tx_1', '2026-12-09', '2026-12-10',
+            'Blue Bottle Coffee', 'BLUE BOTTLE #4', 7.50, 'card', 'FOOD_AND_DRINK',
+            'Coffee', 'cat_custom_coffee', 100, '[]', '2026-12-10T01:00:00+00:00',
+            'Morning latte', 0, 0
+        )
+        """
+    )
+    conn.execute(
+        "INSERT INTO merchant_rules VALUES ('blue bottle coffee', 'cat_custom_coffee', '2026-12-10T01:00:00+00:00')"
+    )
+    conn.execute(
+        """
+        INSERT INTO swipe_history (tx_id, direction, merchant_key, affected_snapshots, previous_rule_category_id, created_at)
+        VALUES ('tx_bilt_1', 'right', 'blue bottle coffee', '[]', NULL, '2026-12-10T01:00:00+00:00')
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    # Run startup init_db -> triggers automatic backup + multi-user migration.
+    init_db(str(legacy_db))
+
+    backup_file = tmp_path / "legacy_spending.db.pre_multiuser.bak"
+    assert backup_file.exists()
+
+    with get_db(str(legacy_db)) as migrated:
+        owner = migrated.execute("SELECT * FROM users WHERE id = 'usr_owner'").fetchone()
+        assert owner is not None
+        assert owner["email"] == "owner@example.com"
+        assert owner["role"] == "admin"
+
+        inst = migrated.execute("SELECT * FROM institutions WHERE id = 'inst_bilt'").fetchone()
+        assert inst["user_id"] == "usr_owner"
+        assert inst["sync_cursor"] == "cursor_abc"
+        assert decrypt_secret(inst["provider_access_token"]) == "access-production-bilt-secret-token"
+
+        tx = migrated.execute("SELECT * FROM transactions WHERE id = 'tx_bilt_1'").fetchone()
+        assert tx["user_id"] == "usr_owner"
+        assert tx["category_id"] == "cat_custom_coffee"
+        assert tx["category_confidence"] == 100
+        assert tx["user_note"] == "Morning latte"
+
+        rule = migrated.execute(
+            "SELECT * FROM merchant_rules WHERE user_id = 'usr_owner' AND merchant_key = 'blue bottle coffee'"
+        ).fetchone()
+        assert rule["category_id"] == "cat_custom_coffee"
+
+        hist = migrated.execute(
+            "SELECT * FROM swipe_history WHERE user_id = 'usr_owner'"
+        ).fetchall()
+        assert len(hist) == 1
+        assert migrated.execute("PRAGMA foreign_key_check;").fetchall() == []
+
+
+def test_email_service_brevo_and_resend_https_delivery(monkeypatch):
+    from app.services.email_service import send_login_passcode
+
+    captured: list[tuple[str, dict, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(
+            (str(request.url), dict(request.headers), json.loads(request.content.decode("utf-8")))
+        )
+        return httpx.Response(201, json={"messageId": "msg_123"})
+
+    transport = httpx.MockTransport(handler)
+    with httpx.Client(transport=transport) as mock_http:
+        # 1. Brevo HTTPS API
+        monkeypatch.setattr(settings, "owner_email", "michaelbolu@gmail.com")
+        monkeypatch.setattr(settings, "brevo_api_key", "xkeysib-test-key")
+        monkeypatch.setattr(settings, "resend_api_key", "")
+        monkeypatch.setattr(settings, "email_from", "michaelbolu@gmail.com")
+        monkeypatch.setattr(settings, "smtp_host", "")
+
+        ch = send_login_passcode(
+            "michaelbolu@gmail.com", "654321", 10, http_client=mock_http
+        )
+        assert ch == "brevo"
+        url, headers, body = captured[-1]
+        assert url == "https://api.brevo.com/v3/smtp/email"
+        assert headers.get("api-key") == "xkeysib-test-key"
+        assert body["sender"]["email"] == "michaelbolu@gmail.com"
+        assert body["to"] == [{"email": "michaelbolu@gmail.com"}]
+        assert "654321" in body["subject"]
+
+        # 2. Resend HTTPS API
+        monkeypatch.setattr(settings, "brevo_api_key", "")
+        monkeypatch.setattr(settings, "resend_api_key", "re_test_key")
+        monkeypatch.setattr(settings, "email_from", "")
+        ch2 = send_login_passcode(
+            "michaelbolu@gmail.com", "112233", 10, http_client=mock_http
+        )
+        assert ch2 == "resend"
+        url2, headers2, body2 = captured[-1]
+        assert url2 == "https://api.resend.com/emails"
+        assert headers2.get("authorization") == "Bearer re_test_key"
+        assert body2["to"] == ["michaelbolu@gmail.com"]
+        assert "onboarding@resend.dev" in body2["from"]
+        assert "112233" in body2["subject"]
+
+
 
 

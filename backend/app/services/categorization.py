@@ -112,8 +112,10 @@ def get_next_plausible_category(
     return ranked[0], len(ranked)
 
 
-def get_swipe_history_count(conn: sqlite3.Connection) -> int:
-    row = conn.execute("SELECT COUNT(*) AS cnt FROM swipe_history").fetchone()
+def get_swipe_history_count(conn: sqlite3.Connection, user_id: str) -> int:
+    row = conn.execute(
+        "SELECT COUNT(*) AS cnt FROM swipe_history WHERE user_id = ?", (user_id,)
+    ).fetchone()
     return int(row["cnt"]) if row else 0
 
 
@@ -129,6 +131,7 @@ def _snapshot_tx(row: sqlite3.Row) -> dict[str, object]:
 
 def _record_swipe_history(
     conn: sqlite3.Connection,
+    user_id: str,
     tx_id: str,
     direction: str,
     merchant_key: str,
@@ -139,11 +142,12 @@ def _record_swipe_history(
     conn.execute(
         """
         INSERT INTO swipe_history (
-            tx_id, direction, merchant_key, affected_snapshots, previous_rule_category_id, created_at
+            user_id, tx_id, direction, merchant_key, affected_snapshots, previous_rule_category_id, created_at
         )
-        VALUES (?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
         """,
         (
+            user_id,
             tx_id,
             direction,
             merchant_key,
@@ -152,20 +156,22 @@ def _record_swipe_history(
             now_iso,
         ),
     )
-    # Keep only the latest MAX_SWIPE_HISTORY undo entries.
+    # Keep only the latest MAX_SWIPE_HISTORY undo entries per user.
     conn.execute(
         """
         DELETE FROM swipe_history
-        WHERE id NOT IN (
-            SELECT id FROM swipe_history ORDER BY id DESC LIMIT ?
+        WHERE user_id = ?
+          AND id NOT IN (
+            SELECT id FROM swipe_history WHERE user_id = ? ORDER BY id DESC LIMIT ?
         )
         """,
-        (MAX_SWIPE_HISTORY,),
+        (user_id, user_id, MAX_SWIPE_HISTORY),
     )
 
 
 def _find_unverified_same_merchant_siblings(
     conn: sqlite3.Connection,
+    user_id: str,
     primary_tx_id: str,
     merchant_key: str,
 ) -> list[sqlite3.Row]:
@@ -175,36 +181,33 @@ def _find_unverified_same_merchant_siblings(
         """
         SELECT id, merchant_name, category_id, category_confidence, rejected_category_ids, last_reviewed_at
         FROM transactions
-        WHERE id != ?
+        WHERE user_id = ?
+          AND id != ?
           AND is_transfer = 0
           AND category_confidence < 100
         """,
-        (primary_tx_id,),
+        (user_id, primary_tx_id),
     ).fetchall()
     return [r for r in candidates if normalize_merchant_key(r["merchant_name"]) == merchant_key]
 
 
 def apply_swipe_decision(
     conn: sqlite3.Connection,
+    user_id: str,
     tx_id: str,
     direction: str,
     presented_alternative_id: str | None = None,
 ) -> tuple[sqlite3.Row, CategoryBadge, list[str], bool, int]:
-    """Apply Right / Left / Down swipe decision to a transaction in SQLite.
-
-    - right: Confirm current category -> confidence = 100 for this transaction AND all other
-             unverified transactions from the same merchant, plus save merchant rule for future syncs.
-    - left:  Switch to next plausible category -> confidence = 100 for this transaction AND all
-             other unverified transactions from the same merchant, plus save merchant rule.
-    - down:  Mark both presented categories wrong for this transaction only, assign next plausible
-             remaining category, KEEP existing confidence score, and stamp last_reviewed_at.
-    """
-    tx = conn.execute("SELECT * FROM transactions WHERE id = ?", (tx_id,)).fetchone()
+    """Apply Right / Left / Down swipe decision to a user's transaction in SQLite."""
+    tx = conn.execute(
+        "SELECT * FROM transactions WHERE id = ? AND user_id = ?", (tx_id, user_id)
+    ).fetchone()
     if not tx:
         raise KeyError("Transaction not found.")
 
     all_cats = conn.execute(
-        "SELECT id, name, color, sort_order FROM categories ORDER BY sort_order ASC, name ASC"
+        "SELECT id, name, color, sort_order FROM categories WHERE user_id = ? ORDER BY sort_order ASC, name ASC",
+        (user_id,),
     ).fetchall()
     cat_by_id = {c["id"]: c for c in all_cats}
 
@@ -235,14 +238,14 @@ def apply_swipe_decision(
             chosen_badge = alt_badge
             cleaned_rejected = [cid for cid in rejected if cid != chosen_badge.id]
 
-        siblings = _find_unverified_same_merchant_siblings(conn, tx_id, merchant_key)
+        siblings = _find_unverified_same_merchant_siblings(conn, user_id, tx_id, merchant_key)
         snapshots = [_snapshot_tx(tx)] + [_snapshot_tx(s) for s in siblings]
 
         prev_rule_cat: str | None = None
         if merchant_key:
             rule_row = conn.execute(
-                "SELECT category_id FROM merchant_rules WHERE merchant_key = ?",
-                (merchant_key,),
+                "SELECT category_id FROM merchant_rules WHERE user_id = ? AND merchant_key = ?",
+                (user_id, merchant_key),
             ).fetchone()
             if rule_row:
                 prev_rule_cat = str(rule_row["category_id"])
@@ -253,38 +256,39 @@ def apply_swipe_decision(
             UPDATE transactions
             SET category_id = ?, category_confidence = 100,
                 rejected_category_ids = ?, last_reviewed_at = ?
-            WHERE id = ?
+            WHERE id = ? AND user_id = ?
             """,
-            (chosen_badge.id, json.dumps(cleaned_rejected), now_iso, tx_id),
+            (chosen_badge.id, json.dumps(cleaned_rejected), now_iso, tx_id, user_id),
         )
 
-        # Propagate 100% confidence & chosen category to all unverified same-merchant transactions.
+        # Propagate 100% confidence & chosen category to all unverified same-merchant transactions for this user.
         for sibling in siblings:
             conn.execute(
                 """
                 UPDATE transactions
                 SET category_id = ?, category_confidence = 100,
                     rejected_category_ids = '[]', last_reviewed_at = ?
-                WHERE id = ?
+                WHERE id = ? AND user_id = ?
                 """,
-                (chosen_badge.id, now_iso, sibling["id"]),
+                (chosen_badge.id, now_iso, sibling["id"], user_id),
             )
 
-        # Persist merchant rule so future synced transactions arrive at 100% confidence.
+        # Persist per-user merchant rule so future synced transactions arrive at 100% confidence.
         if merchant_key:
             conn.execute(
                 """
-                INSERT INTO merchant_rules (merchant_key, category_id, updated_at)
-                VALUES (?, ?, ?)
-                ON CONFLICT(merchant_key) DO UPDATE SET
+                INSERT INTO merchant_rules (user_id, merchant_key, category_id, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(user_id, merchant_key) DO UPDATE SET
                     category_id = excluded.category_id,
                     updated_at = excluded.updated_at
                 """,
-                (merchant_key, chosen_badge.id, now_iso),
+                (user_id, merchant_key, chosen_badge.id, now_iso),
             )
 
         _record_swipe_history(
             conn=conn,
+            user_id=user_id,
             tx_id=tx_id,
             direction=direction,
             merchant_key=merchant_key,
@@ -294,7 +298,9 @@ def apply_swipe_decision(
         )
 
         return (
-            conn.execute("SELECT * FROM transactions WHERE id = ?", (tx_id,)).fetchone(),
+            conn.execute(
+                "SELECT * FROM transactions WHERE id = ? AND user_id = ?", (tx_id, user_id)
+            ).fetchone(),
             chosen_badge,
             cleaned_rejected,
             False,
@@ -314,8 +320,6 @@ def apply_swipe_decision(
         if remaining:
             next_assigned = remaining[0]
         else:
-            # All categories were marked wrong — reset rejection cycle so the user isn't stuck,
-            # assigning the top plausible category that differs from the current one.
             cycle_reset = True
             new_rejected = []
             fallback_ranked = rank_plausible_categories(tx, all_cats, {current_cat_id})
@@ -327,18 +331,18 @@ def apply_swipe_decision(
                     id=cur_row["id"], name=cur_row["name"], color=cur_row["color"]
                 )
 
-        # Keep category_confidence unchanged and stamp last_reviewed_at so it queues for later.
         conn.execute(
             """
             UPDATE transactions
             SET category_id = ?, rejected_category_ids = ?, last_reviewed_at = ?
-            WHERE id = ?
+            WHERE id = ? AND user_id = ?
             """,
-            (next_assigned.id, json.dumps(new_rejected), now_iso, tx_id),
+            (next_assigned.id, json.dumps(new_rejected), now_iso, tx_id, user_id),
         )
 
         _record_swipe_history(
             conn=conn,
+            user_id=user_id,
             tx_id=tx_id,
             direction="down",
             merchant_key="",
@@ -348,7 +352,9 @@ def apply_swipe_decision(
         )
 
         return (
-            conn.execute("SELECT * FROM transactions WHERE id = ?", (tx_id,)).fetchone(),
+            conn.execute(
+                "SELECT * FROM transactions WHERE id = ? AND user_id = ?", (tx_id, user_id)
+            ).fetchone(),
             next_assigned,
             new_rejected,
             cycle_reset,
@@ -358,22 +364,25 @@ def apply_swipe_decision(
     raise ValueError(f"Unsupported swipe direction: {direction}")
 
 
-def recover_last_swipe(conn: sqlite3.Connection) -> tuple[str, str, int]:
-    """Undo the most recent swipe, restoring all affected transactions and merchant rules."""
+def recover_last_swipe(conn: sqlite3.Connection, user_id: str) -> tuple[str, str, int]:
+    """Undo the most recent swipe for this user, restoring all affected transactions and merchant rules."""
     entry = conn.execute(
-        "SELECT * FROM swipe_history ORDER BY id DESC LIMIT 1"
+        "SELECT * FROM swipe_history WHERE user_id = ? ORDER BY id DESC LIMIT 1",
+        (user_id,),
     ).fetchone()
     if not entry:
         raise LookupError("No swipe to recover.")
 
-    valid_cat_ids = {
-        str(r["id"]) for r in conn.execute("SELECT id FROM categories").fetchall()
-    }
-    fallback_cat_id = (
-        "cat_other"
-        if "cat_other" in valid_cat_ids
-        else (next(iter(valid_cat_ids)) if valid_cat_ids else "cat_other")
+    user_cats = conn.execute(
+        "SELECT id, name, is_default_other FROM categories WHERE user_id = ?",
+        (user_id,),
+    ).fetchall()
+    valid_cat_ids = {str(r["id"]) for r in user_cats}
+    default_other = next(
+        (str(r["id"]) for r in user_cats if r["is_default_other"] or str(r["name"]).lower() == "other"),
+        None,
     )
+    fallback_cat_id = default_other or (next(iter(valid_cat_ids)) if valid_cat_ids else "cat_other")
 
     try:
         snapshots = json.loads(entry["affected_snapshots"])
@@ -391,7 +400,7 @@ def recover_last_swipe(conn: sqlite3.Connection) -> tuple[str, str, int]:
             UPDATE transactions
             SET category_id = ?, category_confidence = ?,
                 rejected_category_ids = ?, last_reviewed_at = ?
-            WHERE id = ?
+            WHERE id = ? AND user_id = ?
             """,
             (
                 cat_id,
@@ -399,6 +408,7 @@ def recover_last_swipe(conn: sqlite3.Connection) -> tuple[str, str, int]:
                 str(snap.get("rejected_category_ids") or "[]"),
                 snap.get("last_reviewed_at"),
                 snap_tx_id,
+                user_id,
             ),
         )
         if cur.rowcount > 0:
@@ -413,19 +423,21 @@ def recover_last_swipe(conn: sqlite3.Connection) -> tuple[str, str, int]:
             now_iso = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
             conn.execute(
                 """
-                INSERT INTO merchant_rules (merchant_key, category_id, updated_at)
-                VALUES (?, ?, ?)
-                ON CONFLICT(merchant_key) DO UPDATE SET
+                INSERT INTO merchant_rules (user_id, merchant_key, category_id, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(user_id, merchant_key) DO UPDATE SET
                     category_id = excluded.category_id,
                     updated_at = excluded.updated_at
                 """,
-                (merchant_key, str(prev_rule_cat), now_iso),
+                (user_id, merchant_key, str(prev_rule_cat), now_iso),
             )
         else:
             conn.execute(
-                "DELETE FROM merchant_rules WHERE merchant_key = ?",
-                (merchant_key,),
+                "DELETE FROM merchant_rules WHERE user_id = ? AND merchant_key = ?",
+                (user_id, merchant_key),
             )
 
-    conn.execute("DELETE FROM swipe_history WHERE id = ?", (entry["id"],))
+    conn.execute(
+        "DELETE FROM swipe_history WHERE id = ? AND user_id = ?", (entry["id"], user_id)
+    )
     return str(entry["tx_id"]), direction, restored_count

@@ -1,11 +1,13 @@
 import type {
   AccountType,
+  AdminUser,
   AppConfigStatus,
   AuthStatus,
   AvailableInstitution,
   Category,
   Institution,
   LinkBankResponse,
+  OtpRequestResponse,
   PeriodKey,
   PlaidCompleteResponse,
   PlaidLinkTokenResponse,
@@ -54,6 +56,18 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 export const api = {
   getAuthStatus: () => request<AuthStatus>('/api/auth/status'),
 
+  requestLoginCode: (email: string) =>
+    request<OtpRequestResponse>('/api/auth/request-code', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    }),
+
+  verifyLoginCode: (email: string, code: string) =>
+    request<AuthStatus>('/api/auth/verify-code', {
+      method: 'POST',
+      body: JSON.stringify({ email, code }),
+    }),
+
   loginWithToken: (token: string) =>
     request<AuthStatus>('/api/auth/login', {
       method: 'POST',
@@ -70,6 +84,36 @@ export const api = {
     request<AuthStatus>('/api/auth/logout', {
       method: 'POST',
     }),
+
+  // --- Admin Users ---
+  getAdminUsers: () => request<AdminUser[]>('/api/admin/users'),
+
+  createAdminUser: (payload: {
+    email: string;
+    display_name?: string;
+    role?: 'admin' | 'member';
+  }) =>
+    request<AdminUser>('/api/admin/users', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateAdminUser: (
+    userId: string,
+    payload: {
+      display_name?: string;
+      role?: 'admin' | 'member';
+      is_active?: boolean;
+      revoke_sessions?: boolean;
+    }
+  ) =>
+    request<AdminUser>(`/api/admin/users/${userId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteAdminUser: (userId: string) =>
+    request<void>(`/api/admin/users/${userId}`, { method: 'DELETE' }),
 
   getConfigStatus: () => request<AppConfigStatus>('/api/config/status'),
 

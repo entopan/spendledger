@@ -2,20 +2,69 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 
+class UserSummaryOut(BaseModel):
+    id: str
+    email: str
+    display_name: str = ""
+    role: Literal["admin", "member"] = "member"
+
+
 class AuthLoginRequest(BaseModel):
     token: str = ""
     username: str = ""
     password: str = ""
 
 
+class OtpRequestPayload(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+
+
+class OtpRequestResponse(BaseModel):
+    sent: bool = True
+    message: str
+    cooldown_seconds: int = 60
+
+
+class OtpVerifyPayload(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    code: str = Field(min_length=4, max_length=12)
+
+
 class AuthStatusResponse(BaseModel):
     auth_enabled: bool
     authenticated: bool
-    auth_mode: Literal["token", "password"] = "token"
+    auth_mode: Literal["email_otp", "token", "password"] = "token"
     username_required: bool = False
     misconfigured: bool = False
     message: str = ""
     username: str = ""
+    user: UserSummaryOut | None = None
+    console_otp_active: bool = False
+
+
+class AdminUserOut(BaseModel):
+    id: str
+    email: str
+    display_name: str = ""
+    role: Literal["admin", "member"] = "member"
+    is_active: bool = True
+    created_at: str
+    last_login_at: str | None = None
+    institution_count: int = 0
+    transaction_count: int = 0
+
+
+class AdminUserCreate(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    display_name: str = Field(default="", max_length=80)
+    role: Literal["admin", "member"] = "member"
+
+
+class AdminUserUpdate(BaseModel):
+    display_name: str | None = Field(default=None, max_length=80)
+    role: Literal["admin", "member"] | None = None
+    is_active: bool | None = None
+    revoke_sessions: bool = False
 
 
 class AppConfigStatus(BaseModel):

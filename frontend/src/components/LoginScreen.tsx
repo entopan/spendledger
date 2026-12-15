@@ -1,5 +1,16 @@
-import { AlertTriangle, Eye, EyeOff, KeyRound, Lock, Moon, ShieldCheck, Sun } from 'lucide-react';
-import { type FormEvent, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Lock,
+  Mail,
+  Moon,
+  ShieldCheck,
+  Sun,
+} from 'lucide-react';
+import { type FormEvent, useEffect, useState } from 'react';
 import { api } from '../api/client';
 import type { ResolvedTheme } from '../hooks/useTheme';
 import type { AuthStatus } from '../types/finance';
@@ -20,16 +31,79 @@ export function LoginScreen({
   onToggleTheme,
   onAuthenticated,
 }: LoginScreenProps) {
-  const isTokenMode = authStatus.auth_mode !== 'password';
+  const isOtpMode = authStatus.auth_mode === 'email_otp';
+  const isTokenMode = authStatus.auth_mode === 'token';
 
+  // Email OTP state
+  const [step, setStep] = useState<'email' | 'code'>('email');
+  const [email, setEmail] = useState('');
+  const [code, setCode] = useState('');
+  const [otpInfo, setOtpInfo] = useState<string | null>(null);
+  const [cooldown, setCooldown] = useState(0);
+
+  // Legacy token / password state
   const [token, setToken] = useState('');
   const [username, setUsername] = useState(authStatus.username_required ? '' : 'owner');
   const [password, setPassword] = useState('');
   const [showSecret, setShowSecret] = useState(false);
+
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const timer = window.setInterval(() => {
+      setCooldown((c) => (c <= 1 ? 0 : c - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [cooldown]);
+
+  const handleRequestCode = async (e?: FormEvent<HTMLFormElement>) => {
+    e?.preventDefault();
+    const cleaned = email.trim().toLowerCase();
+    if (!cleaned || !cleaned.includes('@')) {
+      setError('Please enter your registered email address.');
+      return;
+    }
+
+    setSubmitting(true);
+    setError(null);
+    try {
+      const res = await api.requestLoginCode(cleaned);
+      setEmail(cleaned);
+      setCode('');
+      setOtpInfo(res.message);
+      setCooldown(res.cooldown_seconds || 60);
+      setStep('code');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to send login code.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleVerifyCode = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const digits = code.replace(/\D/g, '');
+    if (digits.length !== 6) {
+      setError('Please enter the 6-digit login code from your email.');
+      return;
+    }
+
+    setSubmitting(true);
+    setError(null);
+    try {
+      const next = await api.verifyLoginCode(email.trim().toLowerCase(), digits);
+      setCode('');
+      onAuthenticated(next);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Invalid or expired login code.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleLegacySubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (isTokenMode) {
       if (!token.trim()) {
@@ -82,12 +156,156 @@ export function LoginScreen({
           <div className="auth-error" role="alert">
             <AlertTriangle size={18} style={{ flexShrink: 0, marginTop: 2 }} />
             <div>
-              <strong>Server access token not configured</strong>
+              <strong>
+                {isOtpMode ? 'Email delivery not configured' : 'Server authentication not configured'}
+              </strong>
               <p style={{ margin: '4px 0 0' }}>{authStatus.message}</p>
             </div>
           </div>
+        ) : isOtpMode ? (
+          step === 'email' ? (
+            <form className="auth-form" method="post" onSubmit={handleRequestCode}>
+              {notice && !error && (
+                <div className="auth-notice" role="status">
+                  {notice}
+                </div>
+              )}
+
+              {error && (
+                <div className="auth-error" role="alert">
+                  <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+                  <span>{error}</span>
+                </div>
+              )}
+
+              <div className="auth-field">
+                <label htmlFor="auth-email" className="auth-label">
+                  Registered Email
+                </label>
+                <input
+                  id="auth-email"
+                  name="email"
+                  type="email"
+                  className="input"
+                  autoComplete="email"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  autoFocus
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  required
+                />
+              </div>
+
+              <button
+                id="auth-request-code-btn"
+                type="submit"
+                className="btn btn-primary auth-submit"
+                disabled={submitting}
+              >
+                <Mail size={15} />
+                {submitting ? 'Sending Code…' : 'Send Login Code'}
+              </button>
+
+              <p className="auth-tip">
+                <ShieldCheck size={14} style={{ flexShrink: 0 }} />
+                <span>
+                  Registered emails only — we&apos;ll email you a one-time 6-digit passcode. Each
+                  account stays signed in for 30 days with its own private ledger.
+                </span>
+              </p>
+            </form>
+          ) : (
+            <form className="auth-form" method="post" onSubmit={handleVerifyCode}>
+              <div className="auth-email-chip">
+                <span className="auth-email-chip-text">{email}</span>
+                <button
+                  id="auth-change-email-btn"
+                  type="button"
+                  className="date-link-btn"
+                  onClick={() => {
+                    setStep('email');
+                    setCode('');
+                    setError(null);
+                    setOtpInfo(null);
+                  }}
+                >
+                  <ArrowLeft size={12} style={{ marginRight: 3, verticalAlign: '-1px' }} />
+                  Change
+                </button>
+              </div>
+
+              {otpInfo && !error && (
+                <div className="auth-notice" role="status">
+                  {otpInfo}
+                </div>
+              )}
+
+              {authStatus.console_otp_active && (
+                <div className="auth-dev-note">
+                  Local dev mode: no SMTP configured — check the backend server log for your 6-digit
+                  passcode.
+                </div>
+              )}
+
+              {error && (
+                <div className="auth-error" role="alert">
+                  <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+                  <span>{error}</span>
+                </div>
+              )}
+
+              <div className="auth-field">
+                <label htmlFor="auth-otp-code" className="auth-label">
+                  6-Digit Login Code
+                </label>
+                <input
+                  id="auth-otp-code"
+                  name="one-time-code"
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  autoFocus
+                  className="input otp-input tabular"
+                  value={code}
+                  onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="000000"
+                  required
+                />
+              </div>
+
+              <button
+                id="auth-verify-code-btn"
+                type="submit"
+                className="btn btn-primary auth-submit"
+                disabled={submitting || code.replace(/\D/g, '').length < 6}
+              >
+                <KeyRound size={15} />
+                {submitting ? 'Verifying…' : 'Verify & Sign In'}
+              </button>
+
+              <div className="auth-resend-row">
+                <span className="muted" style={{ fontSize: 12.5 }}>
+                  Didn&apos;t receive a code?
+                </span>
+                <button
+                  id="auth-resend-code-btn"
+                  type="button"
+                  className="date-link-btn"
+                  disabled={submitting || cooldown > 0}
+                  onClick={() => handleRequestCode()}
+                >
+                  {cooldown > 0 ? `Resend in ${cooldown}s` : 'Resend code'}
+                </button>
+              </div>
+            </form>
+          )
         ) : (
-          <form className="auth-form" method="post" onSubmit={handleSubmit}>
+          <form className="auth-form" method="post" onSubmit={handleLegacySubmit}>
             {notice && !error && (
               <div className="auth-notice" role="status">
                 {notice}

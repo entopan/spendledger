@@ -6,6 +6,7 @@ import { LoginScreen } from './components/LoginScreen';
 import { NavShell, type NavTab } from './components/NavShell';
 import { useTheme } from './hooks/useTheme';
 import { AccountsPage } from './pages/AccountsPage';
+import { AdminUsersPage } from './pages/AdminUsersPage';
 import { CategoriesPage } from './pages/CategoriesPage';
 import { ExpensesPage } from './pages/ExpensesPage';
 import { OverviewPage } from './pages/OverviewPage';
@@ -54,6 +55,7 @@ export default function App() {
   const isUnlocked = Boolean(authStatus && authStatus.authenticated && !authStatus.misconfigured);
 
   const clearPrivateState = useCallback(() => {
+    setActiveTab('overview');
     setConfigStatus(null);
     setInstitutions([]);
     setCategories([]);
@@ -61,6 +63,8 @@ export default function App() {
     setUnverifiedCount(0);
     setLinkModalOpen(false);
     setRepairInstitution(null);
+    setDrillCategoryId('');
+    setDrillAccountId('');
   }, []);
 
   const showToast = useCallback((message: string) => {
@@ -79,11 +83,12 @@ export default function App() {
           setAuthStatus({
             auth_enabled: true,
             authenticated: false,
-            auth_mode: 'token',
+            auth_mode: 'email_otp',
             username_required: false,
             misconfigured: false,
             message: '',
             username: '',
+            user: null,
           });
         }
       })
@@ -98,15 +103,17 @@ export default function App() {
   useEffect(() => {
     const handleUnauthorized = () => {
       clearPrivateState();
-      setAuthNotice('Your session expired. Please unlock again.');
+      setAuthNotice('Your session expired. Please sign in again.');
       setAuthStatus((prev) => ({
         auth_enabled: true,
         authenticated: false,
-        auth_mode: prev?.auth_mode ?? 'token',
+        auth_mode: prev?.auth_mode ?? 'email_otp',
         username_required: prev?.username_required ?? false,
         misconfigured: false,
         message: '',
         username: '',
+        user: null,
+        console_otp_active: prev?.console_otp_active,
       }));
     };
     window.addEventListener(UNAUTHORIZED_EVENT, handleUnauthorized);
@@ -174,7 +181,7 @@ export default function App() {
       clearPrivateState();
       setAuthNotice('Signed out.');
       setAuthStatus((prev) =>
-        prev ? { ...prev, authenticated: false, username: '' } : prev
+        prev ? { ...prev, authenticated: false, username: '', user: null } : prev
       );
     }
   };
@@ -397,6 +404,7 @@ export default function App() {
         unverifiedCount={unverifiedCount}
         syncing={syncing}
         authEnabled={authStatus.auth_enabled}
+        currentUser={authStatus.user}
         theme={theme}
         onToggleTheme={toggleTheme}
         onSyncAll={handleSyncAll}
@@ -451,6 +459,9 @@ export default function App() {
           <AccountsPage
             institutions={institutions}
             configStatus={configStatus}
+            authEnabled={authStatus.auth_enabled}
+            currentUser={authStatus.user}
+            onOpenUsersAdmin={() => setActiveTab('users')}
             onOpenLinkModal={openNewLinkModal}
             onRepairInstitution={openRepairModal}
             onSynced={handleSingleSynced}
@@ -471,6 +482,14 @@ export default function App() {
               showToast(msg);
             }}
             onSelectCategory={drillToCategory}
+          />
+        )}
+
+        {activeTab === 'users' && authStatus.user?.role === 'admin' && (
+          <AdminUsersPage
+            currentUser={authStatus.user}
+            onBack={() => setActiveTab('accounts')}
+            onNotify={showToast}
           />
         )}
       </NavShell>

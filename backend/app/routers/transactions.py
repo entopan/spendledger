@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.database import get_db
 from app.models import (
@@ -12,6 +12,7 @@ from app.models import (
     TransactionOut,
     TransactionUpdate,
 )
+from app.security import CurrentUser, get_current_user
 from app.services.categorization import (
     apply_swipe_decision,
     get_next_plausible_category,
@@ -66,13 +67,14 @@ def _row_to_tx(r) -> TransactionOut:
     )
 
 
-def _count_unverified_by_merchant(conn) -> dict[str, int]:
+def _count_unverified_by_merchant(conn, user_id: str) -> dict[str, int]:
     rows = conn.execute(
         """
         SELECT merchant_name
         FROM transactions
-        WHERE is_transfer = 0 AND category_confidence < 100
-        """
+        WHERE user_id = ? AND is_transfer = 0 AND category_confidence < 100
+        """,
+        (user_id,),
     ).fetchall()
     counts: dict[str, int] = {}
     for r in rows:
@@ -105,30 +107,34 @@ def _build_review_card(row, all_cats, merchant_counts: dict[str, int]) -> Review
 def get_review_queue(
     max_confidence: int = Query(default=99, ge=0, le=99),
     limit: int = Query(default=30, ge=1, le=100),
+    current_user: CurrentUser = Depends(get_current_user),
 ):
-    """Return unverified transactions (< 100 confidence) ordered for card-by-card swipe review.
-
-    Cards never swiped before appear first (lowest confidence first), while cards swiped down
-    move behind them via `last_reviewed_at` so they reappear later for another swipe.
-    """
+    """Return this user's unverified transactions (< 100 confidence) ordered for swipe review."""
     with get_db() as conn:
         all_cats = conn.execute(
-            "SELECT id, name, color, sort_order FROM categories ORDER BY sort_order ASC, name ASC"
+            """
+            SELECT id, name, color, sort_order
+            FROM categories
+            WHERE user_id = ?
+            ORDER BY sort_order ASC, name ASC
+            """,
+            (current_user.id,),
         ).fetchall()
 
         total_unverified = conn.execute(
             """
             SELECT COUNT(*) AS cnt
             FROM transactions
-            WHERE is_transfer = 0 AND category_confidence <= ?
+            WHERE user_id = ? AND is_transfer = 0 AND category_confidence <= ?
             """,
-            (max_confidence,),
+            (current_user.id, max_confidence),
         ).fetchone()["cnt"]
 
         rows = conn.execute(
             f"""
             {TX_JOIN_SELECT}
-            WHERE t.is_transfer = 0
+            WHERE t.user_id = ?
+              AND t.is_transfer = 0
               AND t.category_confidence <= ?
             ORDER BY
                 CASE WHEN t.last_reviewed_at IS NULL THEN 0 ELSE 1 END ASC,
@@ -137,11 +143,11 @@ def get_review_queue(
                 t.date DESC
             LIMIT ?
             """,
-            (max_confidence, limit),
+            (current_user.id, max_confidence, limit),
         ).fetchall()
 
-        merchant_counts = _count_unverified_by_merchant(conn)
-        recoverable_count = get_swipe_history_count(conn)
+        merchant_counts = _count_unverified_by_merchant(conn, current_user.id)
+        recoverable_count = get_swipe_history_count(conn, current_user.id)
 
     cards = [_build_review_card(row, all_cats, merchant_counts) for row in rows]
     return ReviewQueueResponse(
@@ -153,26 +159,42 @@ def get_review_queue(
 
 
 @router.post("/swipe/recover", response_model=RecoverSwipeResponse)
-def recover_swipe():
-    """Undo the most recent swipe decision (including any same-merchant bulk updates)."""
+def recover_swipe(current_user: CurrentUser = Depends(get_current_user)):
+    """Undo this user's most recent swipe decision (including same-merchant bulk updates)."""
     with get_db() as conn:
         try:
-            recovered_tx_id, previous_direction, restored_count = recover_last_swipe(conn)
+            recovered_tx_id, previous_direction, restored_count = recover_last_swipe(
+                conn, user_id=current_user.id
+            )
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
         all_cats = conn.execute(
-            "SELECT id, name, color, sort_order FROM categories ORDER BY sort_order ASC, name ASC"
+            """
+            SELECT id, name, color, sort_order
+            FROM categories
+            WHERE user_id = ?
+            ORDER BY sort_order ASC, name ASC
+            """,
+            (current_user.id,),
         ).fetchall()
-        merchant_counts = _count_unverified_by_merchant(conn)
-        row = conn.execute(f"{TX_JOIN_SELECT} WHERE t.id = ?", (recovered_tx_id,)).fetchone()
+        merchant_counts = _count_unverified_by_merchant(conn, current_user.id)
+        row = conn.execute(
+            f"{TX_JOIN_SELECT} WHERE t.id = ? AND t.user_id = ?",
+            (recovered_tx_id, current_user.id),
+        ).fetchone()
         recovered_card = (
             _build_review_card(row, all_cats, merchant_counts) if row is not None else None
         )
         remaining = conn.execute(
-            "SELECT COUNT(*) AS cnt FROM transactions WHERE is_transfer = 0 AND category_confidence < 100"
+            """
+            SELECT COUNT(*) AS cnt
+            FROM transactions
+            WHERE user_id = ? AND is_transfer = 0 AND category_confidence < 100
+            """,
+            (current_user.id,),
         ).fetchone()["cnt"]
-        recoverable_count = get_swipe_history_count(conn)
+        recoverable_count = get_swipe_history_count(conn, current_user.id)
 
     return RecoverSwipeResponse(
         recovered_card=recovered_card,
@@ -185,12 +207,17 @@ def recover_swipe():
 
 
 @router.post("/{tx_id}/swipe", response_model=SwipeResponse)
-def swipe_transaction(tx_id: str, payload: SwipeRequest):
+def swipe_transaction(
+    tx_id: str,
+    payload: SwipeRequest,
+    current_user: CurrentUser = Depends(get_current_user),
+):
     with get_db() as conn:
         try:
             _, assigned_badge, rejected_ids, cycle_reset, merchant_updated_count = (
                 apply_swipe_decision(
                     conn,
+                    user_id=current_user.id,
                     tx_id=tx_id,
                     direction=payload.direction,
                     presented_alternative_id=payload.presented_alternative_id,
@@ -201,11 +228,19 @@ def swipe_transaction(tx_id: str, payload: SwipeRequest):
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-        row = conn.execute(f"{TX_JOIN_SELECT} WHERE t.id = ?", (tx_id,)).fetchone()
+        row = conn.execute(
+            f"{TX_JOIN_SELECT} WHERE t.id = ? AND t.user_id = ?",
+            (tx_id, current_user.id),
+        ).fetchone()
         remaining = conn.execute(
-            "SELECT COUNT(*) AS cnt FROM transactions WHERE is_transfer = 0 AND category_confidence < 100"
+            """
+            SELECT COUNT(*) AS cnt
+            FROM transactions
+            WHERE user_id = ? AND is_transfer = 0 AND category_confidence < 100
+            """,
+            (current_user.id,),
         ).fetchone()["cnt"]
-        recoverable_count = get_swipe_history_count(conn)
+        recoverable_count = get_swipe_history_count(conn, current_user.id)
 
     tx_out = _row_to_tx(row)
     return SwipeResponse(
@@ -234,9 +269,10 @@ def list_transactions(
     include_transfers: bool = False,
     limit: int = Query(default=200, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
+    current_user: CurrentUser = Depends(get_current_user),
 ):
-    conditions: list[str] = []
-    params: list[object] = []
+    conditions: list[str] = ["t.user_id = ?"]
+    params: list[object] = [current_user.id]
 
     if not include_transfers:
         conditions.append("t.is_transfer = 0")
@@ -265,7 +301,7 @@ def list_transactions(
         )
         params.extend([like, like, like, like])
 
-    where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+    where_sql = f"WHERE {' AND '.join(conditions)}"
 
     with get_db() as conn:
         rows = conn.execute(
@@ -304,9 +340,16 @@ def list_transactions(
 
 
 @router.patch("/{tx_id}", response_model=TransactionOut)
-def update_transaction(tx_id: str, payload: TransactionUpdate):
+def update_transaction(
+    tx_id: str,
+    payload: TransactionUpdate,
+    current_user: CurrentUser = Depends(get_current_user),
+):
     with get_db() as conn:
-        existing = conn.execute("SELECT id FROM transactions WHERE id = ?", (tx_id,)).fetchone()
+        existing = conn.execute(
+            "SELECT id FROM transactions WHERE id = ? AND user_id = ?",
+            (tx_id, current_user.id),
+        ).fetchone()
         if not existing:
             raise HTTPException(status_code=404, detail="Transaction not found.")
 
@@ -314,12 +357,14 @@ def update_transaction(tx_id: str, payload: TransactionUpdate):
         params: list[object] = []
 
         if payload.category_id is not None:
-            cat = conn.execute("SELECT id FROM categories WHERE id = ?", (payload.category_id,)).fetchone()
+            cat = conn.execute(
+                "SELECT id FROM categories WHERE id = ? AND user_id = ?",
+                (payload.category_id, current_user.id),
+            ).fetchone()
             if not cat:
                 raise HTTPException(status_code=400, detail="Category does not exist.")
             updates.append("category_id = ?")
             params.append(payload.category_id)
-            # Manual category selection by user sets reliability to 100%.
             updates.append("category_confidence = 100")
         if payload.user_note is not None:
             updates.append("user_note = ?")
@@ -333,9 +378,12 @@ def update_transaction(tx_id: str, payload: TransactionUpdate):
 
         if updates:
             conn.execute(
-                f"UPDATE transactions SET {', '.join(updates)} WHERE id = ?",
-                [*params, tx_id],
+                f"UPDATE transactions SET {', '.join(updates)} WHERE id = ? AND user_id = ?",
+                [*params, tx_id, current_user.id],
             )
 
-        row = conn.execute(f"{TX_JOIN_SELECT} WHERE t.id = ?", (tx_id,)).fetchone()
+        row = conn.execute(
+            f"{TX_JOIN_SELECT} WHERE t.id = ? AND t.user_id = ?",
+            (tx_id, current_user.id),
+        ).fetchone()
         return _row_to_tx(row)

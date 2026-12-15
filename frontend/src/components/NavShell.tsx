@@ -9,13 +9,14 @@ import {
   RefreshCw,
   Sun,
   Tag,
+  Users,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { ResolvedTheme } from '../hooks/useTheme';
-import type { AppConfigStatus } from '../types/finance';
+import type { AppConfigStatus, AuthUser } from '../types/finance';
 import { BrandLogo } from './BrandLogo';
 
-export type NavTab = 'overview' | 'review' | 'expenses' | 'accounts' | 'categories';
+export type NavTab = 'overview' | 'review' | 'expenses' | 'accounts' | 'categories' | 'users';
 
 interface NavShellProps {
   activeTab: NavTab;
@@ -25,6 +26,7 @@ interface NavShellProps {
   unverifiedCount: number;
   syncing: boolean;
   authEnabled?: boolean;
+  currentUser?: AuthUser | null;
   theme: ResolvedTheme;
   onToggleTheme: () => void;
   onSyncAll: () => void;
@@ -33,7 +35,7 @@ interface NavShellProps {
   children: ReactNode;
 }
 
-const NAV_ITEMS: { id: NavTab; label: string; icon: typeof LayoutGrid }[] = [
+const NAV_ITEMS: { id: Exclude<NavTab, 'users'>; label: string; icon: typeof LayoutGrid }[] = [
   { id: 'overview', label: 'Overview', icon: LayoutGrid },
   { id: 'review', label: 'Swipe', icon: Layers },
   { id: 'expenses', label: 'Expenses', icon: ReceiptText },
@@ -49,6 +51,7 @@ export function NavShell({
   unverifiedCount,
   syncing,
   authEnabled = false,
+  currentUser = null,
   theme,
   onToggleTheme,
   onSyncAll,
@@ -63,6 +66,7 @@ export function NavShell({
     : 'Demo Mode';
 
   const nextThemeLabel = theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode';
+  const isAdmin = currentUser?.role === 'admin';
 
   return (
     <div className="app-shell">
@@ -107,10 +111,28 @@ export function NavShell({
                 )}
               </button>
             ))}
+
+            {authEnabled && isAdmin && (
+              <button
+                id="nav-desktop-users"
+                type="button"
+                className={`sidebar-btn ${activeTab === 'users' ? 'active' : ''}`}
+                onClick={() => onChangeTab('users')}
+              >
+                <Users size={18} strokeWidth={2} />
+                <span style={{ flex: 1 }}>Users</span>
+              </button>
+            )}
           </nav>
         </div>
 
         <div className="sidebar-footer">
+          {authEnabled && currentUser?.email && (
+            <div className="sidebar-user-chip" title={currentUser.email}>
+              <span className="sidebar-user-email">{currentUser.email}</span>
+              {isAdmin && <span className="pill pill-verified">Admin</span>}
+            </div>
+          )}
           <button
             id="sidebar-link-bank-btn"
             type="button"

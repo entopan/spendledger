@@ -2,14 +2,41 @@ export type AccountType = 'credit' | 'depository';
 export type PeriodKey = 'this_month' | 'last_month' | 'last_3_months' | 'ytd' | 'all';
 export type SwipeDirection = 'right' | 'left' | 'down';
 
+export interface AuthUser {
+  id: string;
+  email: string;
+  display_name: string;
+  role: 'admin' | 'member';
+}
+
 export interface AuthStatus {
   auth_enabled: boolean;
   authenticated: boolean;
-  auth_mode: 'token' | 'password';
+  auth_mode: 'email_otp' | 'token' | 'password';
   username_required: boolean;
   misconfigured: boolean;
   message: string;
   username: string;
+  user: AuthUser | null;
+  console_otp_active?: boolean;
+}
+
+export interface OtpRequestResponse {
+  sent: boolean;
+  message: string;
+  cooldown_seconds: number;
+}
+
+export interface AdminUser {
+  id: string;
+  email: string;
+  display_name: string;
+  role: 'admin' | 'member';
+  is_active: boolean;
+  created_at: string;
+  last_login_at: string | null;
+  institution_count: number;
+  transaction_count: number;
 }
 
 export interface AppConfigStatus {

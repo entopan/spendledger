@@ -69,6 +69,7 @@ def resolve_period_dates(period: str, today: date | None = None) -> tuple[date, 
 
 def build_summary(
     conn: sqlite3.Connection,
+    user_id: str,
     period: str = "this_month",
     account_type: str | None = None,
 ) -> SummaryResponse:
@@ -76,12 +77,13 @@ def build_summary(
     start, end, prev_start, prev_end = resolve_period_dates(period, today=today)
 
     linked_account_count = conn.execute(
-        "SELECT COUNT(*) AS cnt FROM accounts WHERE is_active = 1"
+        "SELECT COUNT(*) AS cnt FROM accounts WHERE user_id = ? AND is_active = 1",
+        (user_id,),
     ).fetchone()["cnt"]
 
     type_clause = ""
-    base_params: list[object] = [start.isoformat(), end.isoformat()]
-    prev_params: list[object] = [prev_start.isoformat(), prev_end.isoformat()]
+    base_params: list[object] = [user_id, start.isoformat(), end.isoformat()]
+    prev_params: list[object] = [user_id, prev_start.isoformat(), prev_end.isoformat()]
 
     if account_type in ("credit", "depository"):
         type_clause = " AND a.type = ?"
@@ -97,7 +99,8 @@ def build_summary(
             COUNT(*) AS tx_count
         FROM transactions t
         JOIN accounts a ON a.id = t.account_id
-        WHERE t.is_transfer = 0
+        WHERE t.user_id = ?
+          AND t.is_transfer = 0
           AND t.date >= ? AND t.date <= ?
           {type_clause}
         """,
@@ -109,7 +112,8 @@ def build_summary(
         SELECT COALESCE(SUM(t.amount), 0.0) AS prev_spend
         FROM transactions t
         JOIN accounts a ON a.id = t.account_id
-        WHERE t.is_transfer = 0
+        WHERE t.user_id = ?
+          AND t.is_transfer = 0
           AND t.date >= ? AND t.date <= ?
           {type_clause}
         """,
@@ -137,7 +141,9 @@ def build_summary(
         FROM categories c
         JOIN transactions t ON t.category_id = c.id
         JOIN accounts a ON a.id = t.account_id
-        WHERE t.is_transfer = 0
+        WHERE t.user_id = ?
+          AND c.user_id = t.user_id
+          AND t.is_transfer = 0
           AND t.date >= ? AND t.date <= ?
           {type_clause}
         GROUP BY c.id, c.name, c.color
@@ -175,7 +181,9 @@ def build_summary(
         FROM accounts a
         JOIN institutions i ON i.id = a.institution_id
         JOIN transactions t ON t.account_id = a.id
-        WHERE t.is_transfer = 0
+        WHERE t.user_id = ?
+          AND a.user_id = t.user_id
+          AND t.is_transfer = 0
           AND t.date >= ? AND t.date <= ?
           {type_clause}
         GROUP BY a.id, a.name, a.mask, a.type, i.name
@@ -207,7 +215,7 @@ def build_summary(
         _shift_month(today.year, today.month, -offset) for offset in range(5, -1, -1)
     ]
     trend_start = date(trend_months[0][0], trend_months[0][1], 1).isoformat()
-    trend_params: list[object] = [trend_start, today.isoformat()]
+    trend_params: list[object] = [user_id, trend_start, today.isoformat()]
     if account_type in ("credit", "depository"):
         trend_params.append(account_type)
 
@@ -220,7 +228,8 @@ def build_summary(
             COALESCE(SUM(CASE WHEN a.type = 'depository' THEN t.amount ELSE 0.0 END), 0.0) AS checking_total
         FROM transactions t
         JOIN accounts a ON a.id = t.account_id
-        WHERE t.is_transfer = 0
+        WHERE t.user_id = ?
+          AND t.is_transfer = 0
           AND t.date >= ? AND t.date <= ?
           {type_clause}
         GROUP BY ym

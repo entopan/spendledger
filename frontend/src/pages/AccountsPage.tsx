@@ -6,16 +6,22 @@ import {
   CreditCard,
   Landmark,
   Link2,
+  Mail,
   Plus,
   RefreshCw,
+  Shield,
   Trash2,
+  Users,
 } from 'lucide-react';
 import { api, formatCurrency } from '../api/client';
-import type { AppConfigStatus, Institution, SyncResult } from '../types/finance';
+import type { AppConfigStatus, AuthUser, Institution, SyncResult } from '../types/finance';
 
 interface AccountsPageProps {
   institutions: Institution[];
   configStatus: AppConfigStatus | null;
+  authEnabled?: boolean;
+  currentUser?: AuthUser | null;
+  onOpenUsersAdmin?: () => void;
   onOpenLinkModal: () => void;
   onRepairInstitution: (inst: Institution) => void;
   onSynced: (res: SyncResult) => void;
@@ -27,6 +33,9 @@ interface AccountsPageProps {
 export function AccountsPage({
   institutions,
   configStatus,
+  authEnabled = false,
+  currentUser = null,
+  onOpenUsersAdmin,
   onOpenLinkModal,
   onRepairInstitution,
   onSynced,
@@ -78,7 +87,9 @@ export function AccountsPage({
           <h1 className="page-title">Bank Accounts</h1>
           <p className="page-subtitle">
             {configStatus?.plaid_configured
-              ? `Plaid ${configStatus.plaid_env === 'production' ? 'Production' : 'Sandbox'} connected • ${configStatus.linked_plaid_items} / ${configStatus.trial_item_limit} Trial slots used`
+              ? currentUser?.role === 'admin'
+                ? `Plaid ${configStatus.plaid_env === 'production' ? 'Production' : 'Sandbox'} connected • ${configStatus.linked_plaid_items} / ${configStatus.trial_item_limit} Trial slots used`
+                : `Plaid ${configStatus.plaid_env === 'production' ? 'Production' : 'Sandbox'} connected`
               : 'Connect credit cards and checking accounts via Plaid or fake demo banks.'}
           </p>
         </div>
@@ -93,6 +104,32 @@ export function AccountsPage({
           Link Bank Account
         </button>
       </div>
+
+      {authEnabled && currentUser && (
+        <div className="account-identity-card">
+          <div className="account-identity-info">
+            <Mail size={15} style={{ flexShrink: 0, color: 'var(--ink-muted)' }} />
+            <span className="account-identity-email">{currentUser.email}</span>
+            {currentUser.role === 'admin' && (
+              <span className="pill pill-verified">
+                <Shield size={11} style={{ marginRight: 3 }} />
+                Admin
+              </span>
+            )}
+          </div>
+          {currentUser.role === 'admin' && onOpenUsersAdmin && (
+            <button
+              id="accounts-manage-users-btn"
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={onOpenUsersAdmin}
+            >
+              <Users size={14} />
+              Manage Users
+            </button>
+          )}
+        </div>
+      )}
 
       {institutions.length === 0 ? (
         <div className="empty-state">
