@@ -1287,5 +1287,218 @@ def test_email_service_brevo_and_resend_https_delivery(monkeypatch):
         assert "112233" in body2["subject"]
 
 
+def test_recurring_bills_detection_price_hikes_overrides_and_isolation(tmp_path, monkeypatch):
+    from datetime import date, timedelta
+
+    db_file = tmp_path / "recurring.db"
+    monkeypatch.setattr(settings, "db_path", str(db_file))
+    monkeypatch.setattr(settings, "owner_email", "alice@example.com")
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "plaid_env", "sandbox")
+    monkeypatch.setattr(settings, "allow_console_otp", True)
+    monkeypatch.setattr(settings, "brevo_api_key", "")
+    monkeypatch.setattr(settings, "resend_api_key", "")
+    monkeypatch.setattr(settings, "smtp_host", "")
+    monkeypatch.setattr(settings, "session_secret", "recurring-session-secret")
+    monkeypatch.setattr(settings, "encryption_key", "recurring-encryption-key")
+    reset_all_rate_limiters()
+    init_db(str(db_file))
+
+    today = date.today()
+
+    def days_ago(n: int) -> str:
+        return (today - timedelta(days=n)).isoformat()
+
+    with get_db(str(db_file)) as conn:
+        conn.execute(
+            """
+            INSERT INTO institutions (
+                id, user_id, provider_item_id, provider_institution_id, name,
+                provider_type, provider_access_token, status, created_at
+            )
+            VALUES ('inst_1', 'usr_owner', 'item_1', 'bilt', 'Bilt', 'plaid', '', 'connected', '2026-01-01T00:00:00+00:00')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO accounts (
+                id, user_id, institution_id, provider_account_id, name, mask, type, subtype, current_balance, is_active
+            )
+            VALUES ('acc_1', 'usr_owner', 'inst_1', 'pacc_1', 'Bilt Mastercard', '4821', 'credit', 'credit card', 2600.0, 1)
+            """
+        )
+
+        # Resolve owner's default categories
+        cats = {
+            r["name"]: r["id"]
+            for r in conn.execute("SELECT id, name FROM categories WHERE user_id = 'usr_owner'").fetchall()
+        }
+        cat_home = cats["Home"]
+        cat_other = cats["Other"]
+        cat_rest = cats["Restaurants"]
+        cat_groc = cats["Groceries"]
+
+        txs = [
+            # 1. Netflix — monthly subscription with price hike ($15.49 -> $17.99)
+            ("tx_nf_1", days_ago(95), "Netflix", "NETFLIX.COM", 15.49, cat_other, 0),
+            ("tx_nf_2", days_ago(65), "Netflix", "NETFLIX.COM", 15.49, cat_other, 0),
+            ("tx_nf_3", days_ago(35), "Netflix", "NETFLIX.COM", 15.49, cat_other, 0),
+            ("tx_nf_4", days_ago(5), "Netflix", "NETFLIX.COM", 17.99, cat_other, 0),
+            # 2. Bilt Rent — monthly housing ($2,450 fixed)
+            ("tx_rent_1", days_ago(70), "Bilt Rent", "BILT REWARDS RENT", 2450.00, cat_home, 0),
+            ("tx_rent_2", days_ago(40), "Bilt Rent", "BILT REWARDS RENT", 2450.00, cat_home, 0),
+            ("tx_rent_3", days_ago(10), "Bilt Rent", "BILT REWARDS RENT", 2450.00, cat_home, 0),
+            # 3. PG&E Electric — variable monthly utility with big spike ($95 -> $104 -> $138)
+            ("tx_pge_1", days_ago(72), "PG&E Electric", "PGE UTILITY BILL", 95.00, cat_home, 0),
+            ("tx_pge_2", days_ago(42), "PG&E Electric", "PGE UTILITY BILL", 104.00, cat_home, 0),
+            ("tx_pge_3", days_ago(12), "PG&E Electric", "PGE UTILITY BILL", 138.00, cat_home, 0),
+            # 4. Amazon Prime — annual subscription ($139/yr)
+            ("tx_prime_1", days_ago(385), "Amazon Prime", "AMAZON PRIME MEMBERSHIP", 139.00, cat_other, 0),
+            ("tx_prime_2", days_ago(20), "Amazon Prime", "AMAZON PRIME MEMBERSHIP", 139.00, cat_other, 0),
+            # 5. Old Gym — possibly ended (last charged 90 days ago)
+            ("tx_gym_1", days_ago(150), "Equinox Gym", "EQUINOX MEMBERSHIP", 210.00, cat_other, 0),
+            ("tx_gym_2", days_ago(120), "Equinox Gym", "EQUINOX MEMBERSHIP", 210.00, cat_other, 0),
+            ("tx_gym_3", days_ago(90), "Equinox Gym", "EQUINOX MEMBERSHIP", 210.00, cat_other, 0),
+            # 6. False positives that MUST be ignored:
+            #    - Irregular coffee shop
+            ("tx_cof_1", days_ago(18), "Blue Bottle Coffee", "BLUE BOTTLE", 7.85, cat_rest, 0),
+            ("tx_cof_2", days_ago(14), "Blue Bottle Coffee", "BLUE BOTTLE", 14.20, cat_rest, 0),
+            ("tx_cof_3", days_ago(11), "Blue Bottle Coffee", "BLUE BOTTLE", 6.50, cat_rest, 0),
+            ("tx_cof_4", days_ago(4), "Blue Bottle Coffee", "BLUE BOTTLE", 22.00, cat_rest, 0),
+            #    - Irregular groceries with noisy weekly gaps
+            ("tx_tj_1", days_ago(20), "Trader Joe's", "TRADER JOES", 93.45, cat_groc, 0),
+            ("tx_tj_2", days_ago(13), "Trader Joe's", "TRADER JOES", 51.10, cat_groc, 0),
+            ("tx_tj_3", days_ago(6), "Trader Joe's", "TRADER JOES", 118.90, cat_groc, 0),
+            #    - Autopay noise
+            ("tx_pay_1", days_ago(68), "AUTOMATIC PAYMENT - THANK", "AUTOMATIC PAYMENT", 1800.00, cat_other, 0),
+            ("tx_pay_2", days_ago(38), "AUTOMATIC PAYMENT - THANK", "AUTOMATIC PAYMENT", 1800.00, cat_other, 0),
+            ("tx_pay_3", days_ago(8), "AUTOMATIC PAYMENT - THANK", "AUTOMATIC PAYMENT", 1800.00, cat_other, 0),
+            #    - Transfer excluded
+            ("tx_tr_1", days_ago(64), "Internal Savings", "TRANSFER", 500.00, cat_other, 1),
+            ("tx_tr_2", days_ago(34), "Internal Savings", "TRANSFER", 500.00, cat_other, 1),
+            ("tx_tr_3", days_ago(4), "Internal Savings", "TRANSFER", 500.00, cat_other, 1),
+        ]
+
+        for tid, dt_str, merch, raw, amt, cid, is_tr in txs:
+            conn.execute(
+                """
+                INSERT INTO transactions (
+                    id, user_id, account_id, provider_tx_id, date, posted_date,
+                    merchant_name, raw_description, amount, payment_channel,
+                    category_id, category_confidence, is_pending, is_transfer
+                )
+                VALUES (?, 'usr_owner', 'acc_1', ?, ?, ?, ?, ?, ?, 'card', ?, 100, 0, ?)
+                """,
+                (tid, f"p_{tid}", dt_str, dt_str, merch, raw, amt, cid, is_tr),
+            )
+
+    sent: dict[str, str] = {}
+    monkeypatch.setattr(
+        auth_router,
+        "send_login_passcode",
+        lambda to_email, code, ttl_minutes: sent.__setitem__(to_email, code) or "console",
+    )
+
+    with TestClient(app) as alice, TestClient(app) as bob:
+        # Unauthenticated blocked
+        assert alice.get("/api/recurring").status_code == 401
+
+        # Sign in Alice
+        reset_all_rate_limiters()
+        assert alice.post("/api/auth/request-code", json={"email": "alice@example.com"}).status_code == 200
+        assert (
+            alice.post(
+                "/api/auth/verify-code",
+                json={"email": "alice@example.com", "code": sent["alice@example.com"]},
+            ).status_code
+            == 200
+        )
+
+        res = alice.get("/api/recurring")
+        assert res.status_code == 200
+        data = res.json()
+
+        active_by_name = {item["merchant_name"]: item for item in data["items"]}
+        inactive_by_name = {item["merchant_name"]: item for item in data["inactive_items"]}
+
+        # Exact expected active recurring bills (and zero false positives)
+        assert set(active_by_name.keys()) == {"Netflix", "Bilt Rent", "PG&E Electric", "Amazon Prime"}
+        assert set(inactive_by_name.keys()) == {"Equinox Gym"}
+        assert data["active_count"] == 4
+        assert data["price_increase_count"] == 2  # Netflix + PG&E Electric
+
+        nf = active_by_name["Netflix"]
+        assert nf["cadence"] == "monthly"
+        assert nf["kind"] == "subscription"
+        assert nf["is_variable"] is False
+        assert nf["latest_amount"] == 17.99
+        assert nf["previous_amount"] == 15.49
+        assert nf["price_increased"] is True
+        assert nf["price_delta"] == 2.5
+        assert nf["price_delta_percent"] == 16.1
+        assert nf["monthly_cost"] == 17.99
+        assert nf["annual_cost"] == round(17.99 * 12, 2)
+        assert len(nf["recent_charges"]) == 4
+
+        rent = active_by_name["Bilt Rent"]
+        assert rent["kind"] == "housing"
+        assert rent["monthly_cost"] == 2450.00
+        assert rent["price_increased"] is False
+
+        pge = active_by_name["PG&E Electric"]
+        assert pge["kind"] == "utility"
+        assert pge["is_variable"] is True
+        assert pge["price_increased"] is True
+
+        prime = active_by_name["Amazon Prime"]
+        assert prime["cadence"] == "annual"
+        assert prime["annual_cost"] == 139.00
+        assert prime["monthly_cost"] == round(139.00 / 12.0, 2)
+
+        # Monthly & annual totals exclude possibly_ended Equinox Gym
+        expected_monthly = round(sum(it["monthly_cost"] for it in data["items"]), 2)
+        assert data["monthly_total"] == expected_monthly
+
+        # Dismissing Netflix removes it from active totals and moves it to dismissed_items
+        dismissed = alice.post(
+            "/api/recurring/override", json={"merchant_key": nf["merchant_key"], "status": "dismissed"}
+        )
+        assert dismissed.status_code == 200
+        ddata = dismissed.json()
+        assert ddata["active_count"] == 3
+        assert ddata["monthly_total"] == round(expected_monthly - 17.99, 2)
+        assert [it["merchant_name"] for it in ddata["dismissed_items"]] == ["Netflix"]
+
+        # Restoring Netflix brings it back
+        restored = alice.post(
+            "/api/recurring/override", json={"merchant_key": nf["merchant_key"], "status": "auto"}
+        )
+        assert restored.status_code == 200
+        assert restored.json()["active_count"] == 4
+
+        # Multi-user isolation: Bob sees zero of Alice's recurring bills
+        assert (
+            alice.post(
+                "/api/admin/users",
+                json={"email": "bob@example.com", "display_name": "Bob", "role": "member"},
+            ).status_code
+            == 201
+        )
+        reset_all_rate_limiters()
+        assert bob.post("/api/auth/request-code", json={"email": "bob@example.com"}).status_code == 200
+        assert (
+            bob.post(
+                "/api/auth/verify-code",
+                json={"email": "bob@example.com", "code": sent["bob@example.com"]},
+            ).status_code
+            == 200
+        )
+        bob_rec = bob.get("/api/recurring").json()
+        assert bob_rec["active_count"] == 0
+        assert bob_rec["monthly_total"] == 0.0
+        assert bob_rec["items"] == []
+
+
+
 
 

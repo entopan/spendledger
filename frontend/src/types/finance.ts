@@ -246,3 +246,59 @@ export interface SummaryResponse {
   by_account: AccountSummaryItem[];
   monthly_trend: MonthlyTrendItem[];
 }
+
+export type RecurringCadence = 'weekly' | 'biweekly' | 'monthly' | 'quarterly' | 'annual';
+export type RecurringKind = 'subscription' | 'utility' | 'housing' | 'membership' | 'recurring';
+export type RecurringStatus = 'active' | 'possibly_ended' | 'dismissed';
+
+export interface RecurringChargePoint {
+  id: string;
+  date: string;
+  amount: number;
+  account_name: string;
+  account_mask: string;
+}
+
+export interface RecurringItem {
+  merchant_key: string;
+  merchant_name: string;
+  kind: RecurringKind;
+  cadence: RecurringCadence;
+  cadence_label: string;
+  status: RecurringStatus;
+  is_variable: boolean;
+  latest_amount: number;
+  previous_amount: number | null;
+  average_amount: number;
+  monthly_cost: number;
+  annual_cost: number;
+  price_increased: boolean;
+  price_decreased: boolean;
+  price_delta: number | null;
+  price_delta_percent: number | null;
+  last_charged_date: string;
+  next_expected_date: string;
+  days_until_next: number;
+  charge_count: number;
+  category_id: string;
+  category_name: string;
+  category_color: string;
+  account_id: string;
+  account_name: string;
+  account_mask: string;
+  institution_name: string;
+  recent_charges: RecurringChargePoint[];
+}
+
+export interface RecurringSummaryResponse {
+  monthly_total: number;
+  annual_total: number;
+  active_count: number;
+  price_increase_count: number;
+  upcoming_30d_total: number;
+  upcoming_count: number;
+  items: RecurringItem[];
+  inactive_items: RecurringItem[];
+  dismissed_items: RecurringItem[];
+}
+

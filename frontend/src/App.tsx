@@ -10,6 +10,7 @@ import { AdminUsersPage } from './pages/AdminUsersPage';
 import { CategoriesPage } from './pages/CategoriesPage';
 import { ExpensesPage } from './pages/ExpensesPage';
 import { OverviewPage } from './pages/OverviewPage';
+import { RecurringPage } from './pages/RecurringPage';
 import { ReviewPage } from './pages/ReviewPage';
 import type {
   AccountType,
@@ -42,6 +43,7 @@ export default function App() {
   const [categories, setCategories] = useState<Category[]>([]);
   const [summary, setSummary] = useState<SummaryResponse | null>(null);
   const [unverifiedCount, setUnverifiedCount] = useState(0);
+  const [priceIncreaseCount, setPriceIncreaseCount] = useState(0);
   const [loadingSummary, setLoadingSummary] = useState(true);
   const [syncing, setSyncing] = useState(false);
 
@@ -49,6 +51,7 @@ export default function App() {
   const [repairInstitution, setRepairInstitution] = useState<Institution | null>(null);
   const [drillCategoryId, setDrillCategoryId] = useState('');
   const [drillAccountId, setDrillAccountId] = useState('');
+  const [drillSearch, setDrillSearch] = useState('');
   const [refreshKey, setRefreshKey] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -61,10 +64,12 @@ export default function App() {
     setCategories([]);
     setSummary(null);
     setUnverifiedCount(0);
+    setPriceIncreaseCount(0);
     setLinkModalOpen(false);
     setRepairInstitution(null);
     setDrillCategoryId('');
     setDrillAccountId('');
+    setDrillSearch('');
   }, []);
 
   const showToast = useCallback((message: string) => {
@@ -127,16 +132,20 @@ export default function App() {
   }, [toast]);
 
   const loadCoreData = useCallback(async () => {
-    const [cfg, insts, cats, reviewMeta] = await Promise.all([
+    const [cfg, insts, cats, reviewMeta, recurringMeta] = await Promise.all([
       api.getConfigStatus(),
       api.getAccounts(),
       api.getCategories(),
       api.getReviewQueue(99, 1),
+      api.getRecurring().catch(() => null),
     ]);
     setConfigStatus(cfg);
     setInstitutions(insts);
     setCategories(cats);
     setUnverifiedCount(reviewMeta.total_unverified);
+    if (recurringMeta) {
+      setPriceIncreaseCount(recurringMeta.price_increase_count);
+    }
   }, []);
 
   const loadSummary = useCallback(async () => {
@@ -281,7 +290,12 @@ export default function App() {
 
   useEffect(() => {
     if (!isUnlocked) return;
-    if (activeTab === 'expenses' || activeTab === 'overview' || activeTab === 'review') {
+    if (
+      activeTab === 'expenses' ||
+      activeTab === 'overview' ||
+      activeTab === 'review' ||
+      activeTab === 'recurring'
+    ) {
       maybeAutoSync();
     }
   }, [isUnlocked, activeTab, maybeAutoSync]);
@@ -349,13 +363,22 @@ export default function App() {
 
   const drillToCategory = (categoryId: string) => {
     setDrillAccountId('');
+    setDrillSearch('');
     setDrillCategoryId(categoryId);
     setActiveTab('expenses');
   };
 
   const drillToAccount = (accountId: string) => {
     setDrillCategoryId('');
+    setDrillSearch('');
     setDrillAccountId(accountId);
+    setActiveTab('expenses');
+  };
+
+  const drillToMerchant = (merchantName: string) => {
+    setDrillCategoryId('');
+    setDrillAccountId('');
+    setDrillSearch(merchantName);
     setActiveTab('expenses');
   };
 
@@ -396,12 +419,14 @@ export default function App() {
           if (tab !== 'expenses') {
             setDrillCategoryId('');
             setDrillAccountId('');
+            setDrillSearch('');
           }
           setActiveTab(tab);
         }}
         configStatus={configStatus}
         linkedCount={linkedAccountCount}
         unverifiedCount={unverifiedCount}
+        priceIncreaseCount={priceIncreaseCount}
         syncing={syncing}
         authEnabled={authStatus.auth_enabled}
         currentUser={authStatus.user}
@@ -441,16 +466,29 @@ export default function App() {
             categories={categories}
             initialCategoryId={drillCategoryId}
             initialAccountId={drillAccountId}
+            initialSearch={drillSearch}
             refreshKey={refreshKey}
             syncing={syncing}
             onClearExternalFilters={() => {
               setDrillCategoryId('');
               setDrillAccountId('');
+              setDrillSearch('');
             }}
             onDataMutated={() => {
               bumpRefresh();
               showToast('Expense updated (100% reliable).');
             }}
+            onOpenLinkModal={openNewLinkModal}
+          />
+        )}
+
+        {activeTab === 'recurring' && (
+          <RecurringPage
+            institutions={institutions}
+            refreshKey={refreshKey}
+            onDataLoaded={(rec) => setPriceIncreaseCount(rec.price_increase_count)}
+            onDrillToMerchant={drillToMerchant}
+            onNotify={showToast}
             onOpenLinkModal={openNewLinkModal}
           />
         )}

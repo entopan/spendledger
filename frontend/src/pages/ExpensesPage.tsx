@@ -14,6 +14,7 @@ interface ExpensesPageProps {
   categories: Category[];
   initialCategoryId: string;
   initialAccountId: string;
+  initialSearch?: string;
   refreshKey: number;
   syncing?: boolean;
   onClearExternalFilters: () => void;
@@ -117,6 +118,7 @@ export function ExpensesPage({
   categories,
   initialCategoryId,
   initialAccountId,
+  initialSearch = '',
   refreshKey,
   syncing = false,
   onClearExternalFilters,
@@ -127,8 +129,8 @@ export function ExpensesPage({
   const [accountId, setAccountId] = useState(initialAccountId);
   const [categoryId, setCategoryId] = useState(initialCategoryId);
   const [channel, setChannel] = useState('');
-  const [search, setSearch] = useState('');
-  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [search, setSearch] = useState(initialSearch);
+  const [debouncedSearch, setDebouncedSearch] = useState(initialSearch);
   const [includeTransfers, setIncludeTransfers] = useState(false);
   const [datePreset, setDatePreset] = useState<DatePresetKey>('all');
   const [startDate, setStartDate] = useState('');
@@ -157,6 +159,11 @@ export function ExpensesPage({
   useEffect(() => {
     setCategoryId(initialCategoryId);
   }, [initialCategoryId]);
+
+  useEffect(() => {
+    setSearch(initialSearch);
+    setDebouncedSearch(initialSearch);
+  }, [initialSearch]);
 
   useEffect(() => {
     setAccountId(initialAccountId);

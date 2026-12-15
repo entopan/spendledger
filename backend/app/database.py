@@ -144,6 +144,16 @@ CREATE TABLE IF NOT EXISTS swipe_history (
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS recurring_overrides (
+    user_id TEXT NOT NULL,
+    merchant_key TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    cadence_override TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, merchant_key),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
 CREATE INDEX IF NOT EXISTS idx_otp_email_created ON email_passcodes(email, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_inst_user ON institutions(user_id);
 CREATE INDEX IF NOT EXISTS idx_pending_user ON pending_link_sessions(user_id, created_at DESC);
@@ -154,6 +164,7 @@ CREATE INDEX IF NOT EXISTS idx_tx_account ON transactions(account_id);
 CREATE INDEX IF NOT EXISTS idx_tx_category ON transactions(category_id);
 CREATE INDEX IF NOT EXISTS idx_tx_user_confidence ON transactions(user_id, category_confidence);
 CREATE INDEX IF NOT EXISTS idx_swipe_user ON swipe_history(user_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_recurring_user ON recurring_overrides(user_id, status);
 """
 
 # Backward-compatible legacy columns ensured prior to single-user -> multi-user migration.

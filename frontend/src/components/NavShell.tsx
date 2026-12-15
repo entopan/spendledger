@@ -7,6 +7,7 @@ import {
   Plus,
   ReceiptText,
   RefreshCw,
+  Repeat,
   Sun,
   Tag,
   Users,
@@ -16,7 +17,14 @@ import type { ResolvedTheme } from '../hooks/useTheme';
 import type { AppConfigStatus, AuthUser } from '../types/finance';
 import { BrandLogo } from './BrandLogo';
 
-export type NavTab = 'overview' | 'review' | 'expenses' | 'accounts' | 'categories' | 'users';
+export type NavTab =
+  | 'overview'
+  | 'review'
+  | 'expenses'
+  | 'recurring'
+  | 'accounts'
+  | 'categories'
+  | 'users';
 
 interface NavShellProps {
   activeTab: NavTab;
@@ -24,6 +32,7 @@ interface NavShellProps {
   configStatus: AppConfigStatus | null;
   linkedCount: number;
   unverifiedCount: number;
+  priceIncreaseCount?: number;
   syncing: boolean;
   authEnabled?: boolean;
   currentUser?: AuthUser | null;
@@ -39,6 +48,7 @@ const NAV_ITEMS: { id: Exclude<NavTab, 'users'>; label: string; icon: typeof Lay
   { id: 'overview', label: 'Overview', icon: LayoutGrid },
   { id: 'review', label: 'Swipe', icon: Layers },
   { id: 'expenses', label: 'Expenses', icon: ReceiptText },
+  { id: 'recurring', label: 'Recurring', icon: Repeat },
   { id: 'accounts', label: 'Accounts', icon: Building2 },
   { id: 'categories', label: 'Categories', icon: Tag },
 ];
@@ -49,6 +59,7 @@ export function NavShell({
   configStatus,
   linkedCount,
   unverifiedCount,
+  priceIncreaseCount = 0,
   syncing,
   authEnabled = false,
   currentUser = null,
@@ -107,6 +118,14 @@ export function NavShell({
                 {id === 'review' && unverifiedCount > 0 && (
                   <span className="nav-badge tabular">
                     {unverifiedCount > 99 ? '99+' : unverifiedCount}
+                  </span>
+                )}
+                {id === 'recurring' && priceIncreaseCount > 0 && (
+                  <span
+                    className="nav-badge nav-badge-alert tabular"
+                    title={`${priceIncreaseCount} price increase${priceIncreaseCount === 1 ? '' : 's'} detected`}
+                  >
+                    {priceIncreaseCount}
                   </span>
                 )}
               </button>
@@ -236,14 +255,19 @@ export function NavShell({
             onClick={() => onChangeTab(id)}
           >
             <span className="bottom-nav-icon-wrap">
-              <Icon size={19} strokeWidth={activeTab === id ? 2.2 : 1.85} />
+              <Icon size={18} strokeWidth={activeTab === id ? 2.2 : 1.85} />
               {id === 'review' && unverifiedCount > 0 && (
                 <span className="bottom-nav-badge tabular" aria-hidden="true">
                   {unverifiedCount > 99 ? '99+' : unverifiedCount}
                 </span>
               )}
+              {id === 'recurring' && priceIncreaseCount > 0 && (
+                <span className="bottom-nav-badge bottom-nav-badge-alert tabular" aria-hidden="true">
+                  {priceIncreaseCount > 9 ? '9+' : priceIncreaseCount}
+                </span>
+              )}
             </span>
-            <span>{label}</span>
+            <span className="bottom-nav-label">{label}</span>
           </button>
         ))}
       </nav>

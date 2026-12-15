@@ -12,6 +12,7 @@ import type {
   PlaidCompleteResponse,
   PlaidLinkTokenResponse,
   RecoverSwipeResponse,
+  RecurringSummaryResponse,
   ReviewQueueResponse,
   SummaryResponse,
   SwipeDirection,
@@ -243,6 +244,14 @@ export const api = {
 
   deleteCategory: (id: string) =>
     request<void>(`/api/categories/${id}`, { method: 'DELETE' }),
+
+  getRecurring: () => request<RecurringSummaryResponse>('/api/recurring'),
+
+  setRecurringOverride: (merchant_key: string, status: 'active' | 'dismissed' | 'auto') =>
+    request<RecurringSummaryResponse>('/api/recurring/override', {
+      method: 'POST',
+      body: JSON.stringify({ merchant_key, status }),
+    }),
 };
 
 export function formatCurrency(amount: number): string {

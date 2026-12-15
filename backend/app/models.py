@@ -312,3 +312,65 @@ class SummaryResponse(BaseModel):
     by_category: list[CategorySummaryItem]
     by_account: list[AccountSummaryItem]
     monthly_trend: list[MonthlyTrendItem]
+
+
+RecurringCadence = Literal["weekly", "biweekly", "monthly", "quarterly", "annual"]
+RecurringKind = Literal["subscription", "utility", "housing", "membership", "recurring"]
+RecurringStatus = Literal["active", "possibly_ended", "dismissed"]
+
+
+class RecurringChargePoint(BaseModel):
+    id: str
+    date: str
+    amount: float
+    account_name: str
+    account_mask: str
+
+
+class RecurringItemOut(BaseModel):
+    merchant_key: str
+    merchant_name: str
+    kind: RecurringKind
+    cadence: RecurringCadence
+    cadence_label: str
+    status: RecurringStatus
+    is_variable: bool = False
+    latest_amount: float
+    previous_amount: float | None = None
+    average_amount: float
+    monthly_cost: float
+    annual_cost: float
+    price_increased: bool = False
+    price_decreased: bool = False
+    price_delta: float | None = None
+    price_delta_percent: float | None = None
+    last_charged_date: str
+    next_expected_date: str
+    days_until_next: int
+    charge_count: int
+    category_id: str
+    category_name: str
+    category_color: str
+    account_id: str
+    account_name: str
+    account_mask: str
+    institution_name: str
+    recent_charges: list[RecurringChargePoint]
+
+
+class RecurringSummaryResponse(BaseModel):
+    monthly_total: float
+    annual_total: float
+    active_count: int
+    price_increase_count: int
+    upcoming_30d_total: float
+    upcoming_count: int
+    items: list[RecurringItemOut]
+    inactive_items: list[RecurringItemOut]
+    dismissed_items: list[RecurringItemOut]
+
+
+class RecurringOverrideRequest(BaseModel):
+    merchant_key: str = Field(min_length=1, max_length=160)
+    status: Literal["active", "dismissed", "auto"]
+
