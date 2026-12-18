@@ -92,13 +92,16 @@ TemplateRow = tuple[str, int, str, str, float, str, str, str, str, int, bool]
 
 ACCOUNT_MONTHLY_TEMPLATES: dict[str, list[TemplateRow]] = {
     "mock_acc_atlas_checking": [
+        ("payroll_1", 1, "Acme Corp Payroll", "ACH DIRECT DEPOSIT ACME CORP PAYROLL", -3250.00, "ach", "Other", "INCOME", "INCOME_WAGES", 99, False),
         ("rent", 1, "Oakridge Apartments", "ACH DEBIT OAKRIDGE RESIDENTIAL RENT", 2450.00, "ach", "Home", "ACH-6513", "RENT_AND_UTILITIES_RENT", 92, False),
         ("util", 6, "Pacific Gas & Electric", "ACH DEBIT PG&E ELECTRICITY BILL", 142.80, "ach", "Home", "ACH-4900", "RENT_AND_UTILITIES_GAS_AND_ELECTRICITY", 88, False),
         ("zelle_clean", 9, "Zelle — Elena Home Cleaning", "ZELLE PAYMENT TO ELENA M. CLEANING", 160.00, "zelle", "Home", "P2P-ZELLE", "TRANSFER_OUT_ACCOUNT_TRANSFER", 34, False),
         ("venmo_dinner", 14, "Venmo — Dinner Split", "VENMO PAYMENT 948201948", 54.50, "venmo", "Restaurants", "P2P-VENMO", "TRANSFER_OUT_VENMO", 22, False),
+        ("payroll_2", 15, "Acme Corp Payroll", "ACH DIRECT DEPOSIT ACME CORP PAYROLL", -3250.00, "ach", "Other", "INCOME", "INCOME_WAGES", 99, False),
         ("check_yard", 19, "Check #1042 — Landscaping", "CHECK #1042 CLEARED", 135.00, "check", "Home", "CHK-DEBIT", "GENERAL_SERVICES_CHECK", 18, False),
         ("zelle_tutor", 23, "Zelle — Mike Handyman", "ZELLE PAYMENT TO MIKE R. REPAIR", 95.00, "zelle", "Home", "P2P-ZELLE", "TRANSFER_OUT_ACCOUNT_TRANSFER", 30, False),
         ("venmo_misc", 26, "Venmo — Weekend Tickets", "VENMO PAYMENT 551029381", 42.00, "venmo", "Other", "P2P-VENMO", "TRANSFER_OUT_VENMO", 15, False),
+        ("interest_1", 28, "Atlas Savings Interest", "MONTHLY INTEREST PAID APY", -24.50, "ach", "Other", "INCOME", "INCOME_INTEREST_EARNED", 99, False),
         ("cc_pay_1", 15, "Atlas Card AutoPay", "ONLINE PAYMENT TO ATLAS CARD 4821", 1650.00, "ach", "Other", "ACH-CCPAY", "LOAN_PAYMENTS_CREDIT_CARD_PAYMENT", 96, False),
         ("cc_pay_2", 20, "Meridian Card Payment", "ACH PAYMENT MERIDIAN GOLD 1008", 1120.00, "ach", "Other", "ACH-CCPAY", "LOAN_PAYMENTS_CREDIT_CARD_PAYMENT", 96, False),
     ],
@@ -219,7 +222,7 @@ class MockPlaidProvider(BankSyncProvider):
 
                         amount = (
                             base_amt
-                            if key in ("rent", "gym", "netflix", "cc_pay_1", "cc_pay_1_in", "cc_pay_2", "cc_pay_2_in")
+                            if key in ("rent", "gym", "netflix", "payroll_1", "payroll_2", "cc_pay_1", "cc_pay_1_in", "cc_pay_2", "cc_pay_2_in")
                             else round(base_amt * variance, 2)
                         )
                         is_pending = (today - tx_date).days <= 1 and acc.type == "credit"

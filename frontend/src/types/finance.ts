@@ -1,6 +1,27 @@
 export type AccountType = 'credit' | 'depository';
 export type PeriodKey = 'this_month' | 'last_month' | 'last_3_months' | 'ytd' | 'all';
 export type SwipeDirection = 'right' | 'left' | 'down';
+export type TransactionViewType = 'expenses' | 'income' | 'all';
+export type IncomeSourceSlug =
+  | 'salary'
+  | 'bonus'
+  | 'interest'
+  | 'side_income'
+  | 'reimbursement'
+  | 'other_income';
+
+export const INCOME_SOURCE_OPTIONS: {
+  slug: IncomeSourceSlug;
+  label: string;
+  color: string;
+}[] = [
+  { slug: 'salary', label: 'Salary / Payroll', color: '#34C759' },
+  { slug: 'bonus', label: 'Bonus', color: '#30B0C7' },
+  { slug: 'interest', label: 'Interest & Dividends', color: '#007AFF' },
+  { slug: 'side_income', label: 'Side Income', color: '#AF52DE' },
+  { slug: 'reimbursement', label: 'Reimbursement', color: '#FF9500' },
+  { slug: 'other_income', label: 'Other Income', color: '#5AC8FA' },
+];
 
 export interface AuthUser {
   id: string;
@@ -190,12 +211,17 @@ export interface Transaction {
   transfer_match_type?: TransferMatchType;
   transfer_locked?: boolean;
   transfer_partner?: TransferPartnerSummary | null;
+  is_income?: boolean;
+  income_source?: string;
+  income_source_label?: string;
+  income_locked?: boolean;
 }
 
 export interface TransactionListResponse {
   items: Transaction[];
   total_count: number;
   total_spend: number;
+  total_income?: number;
   has_more: boolean;
   next_offset: number | null;
 }
@@ -247,6 +273,15 @@ export interface CategorySummaryItem {
   transaction_count: number;
 }
 
+export interface IncomeSourceSummaryItem {
+  source: string;
+  label: string;
+  color: string;
+  total: number;
+  percentage: number;
+  transaction_count: number;
+}
+
 export interface AccountSummaryItem {
   account_id: string;
   account_name: string;
@@ -264,6 +299,7 @@ export interface MonthlyTrendItem {
   total: number;
   credit_total: number;
   checking_total: number;
+  income_total?: number;
 }
 
 export interface SummaryResponse {
@@ -277,7 +313,14 @@ export interface SummaryResponse {
   checking_spend: number;
   transaction_count: number;
   linked_account_count: number;
+  total_income: number;
+  previous_period_income: number;
+  income_delta_percent: number | null;
+  income_count: number;
+  net_cash_flow: number;
+  savings_rate: number | null;
   by_category: CategorySummaryItem[];
+  by_income_source: IncomeSourceSummaryItem[];
   by_account: AccountSummaryItem[];
   monthly_trend: MonthlyTrendItem[];
 }

@@ -1,13 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Calendar, Link2, Loader2, Plus, ReceiptText, RefreshCw, Search, X } from 'lucide-react';
+import {
+  Calendar,
+  Link2,
+  Loader2,
+  Plus,
+  ReceiptText,
+  RefreshCw,
+  Search,
+  TrendingUp,
+  X,
+} from 'lucide-react';
 import { api, formatCurrency, formatFullDateHeader, formatShortDate } from '../api/client';
 import { MerchantAvatar } from '../components/MerchantAvatar';
 import { TransactionSheet } from '../components/TransactionSheet';
-import type {
-  AccountType,
-  Category,
-  Institution,
-  Transaction,
+import {
+  INCOME_SOURCE_OPTIONS,
+  type AccountType,
+  type Category,
+  type Institution,
+  type Transaction,
+  type TransactionViewType,
 } from '../types/finance';
 
 interface ExpensesPageProps {
@@ -16,6 +28,8 @@ interface ExpensesPageProps {
   initialCategoryId: string;
   initialAccountId: string;
   initialSearch?: string;
+  initialViewType?: TransactionViewType;
+  initialIncomeSource?: string;
   refreshKey: number;
   syncing?: boolean;
   onClearExternalFilters: () => void;
@@ -114,18 +128,26 @@ const CHANNEL_LABELS: Record<string, string> = {
   card: 'Card',
 };
 
+const INCOME_SOURCE_COLOR_MAP: Record<string, string> = Object.fromEntries(
+  INCOME_SOURCE_OPTIONS.map((opt) => [opt.slug, opt.color])
+);
+
 export function ExpensesPage({
   institutions,
   categories,
   initialCategoryId,
   initialAccountId,
   initialSearch = '',
+  initialViewType = 'expenses',
+  initialIncomeSource = '',
   refreshKey,
   syncing = false,
   onClearExternalFilters,
   onDataMutated,
   onOpenLinkModal,
 }: ExpensesPageProps) {
+  const [viewType, setViewType] = useState<TransactionViewType>(initialViewType);
+  const [incomeSource, setIncomeSource] = useState(initialIncomeSource);
   const [accountType, setAccountType] = useState<AccountType | 'all'>('all');
   const [accountId, setAccountId] = useState(initialAccountId);
   const [categoryId, setCategoryId] = useState(initialCategoryId);
@@ -141,6 +163,7 @@ export function ExpensesPage({
   const [items, setItems] = useState<Transaction[]>([]);
   const [totalCount, setTotalCount] = useState(0);
   const [totalSpend, setTotalSpend] = useState(0);
+  const [totalIncome, setTotalIncome] = useState(0);
   const [hasLoaded, setHasLoaded] = useState(false);
   const [hasMore, setHasMore] = useState(false);
   const [nextOffset, setNextOffset] = useState<number | null>(null);
@@ -171,6 +194,14 @@ export function ExpensesPage({
   }, [initialAccountId]);
 
   useEffect(() => {
+    setViewType(initialViewType);
+  }, [initialViewType]);
+
+  useEffect(() => {
+    setIncomeSource(initialIncomeSource);
+  }, [initialIncomeSource]);
+
+  useEffect(() => {
     if (!search.trim()) {
       setDebouncedSearch('');
       return;
@@ -186,16 +217,20 @@ export function ExpensesPage({
 
   const activeFilters = useMemo(
     () => ({
+      tx_type: viewType,
+      income_source: viewType === 'income' ? incomeSource || undefined : undefined,
       account_type: accountType === 'all' ? undefined : accountType,
       account_id: accountId || undefined,
-      category_id: categoryId || undefined,
+      category_id: viewType !== 'income' ? categoryId || undefined : undefined,
       payment_channel: channel || undefined,
       search: debouncedSearch.trim() || undefined,
-      include_transfers: includeTransfers,
+      include_transfers: viewType === 'income' ? false : includeTransfers,
       start_date: startDate || undefined,
       end_date: endDate || undefined,
     }),
     [
+      viewType,
+      incomeSource,
       accountType,
       accountId,
       categoryId,
@@ -239,6 +274,7 @@ export function ExpensesPage({
         loadedCountRef.current = res.items.length;
         setTotalCount(res.total_count);
         setTotalSpend(res.total_spend);
+        setTotalIncome(res.total_income ?? 0);
         const more = Boolean(res.has_more && res.items.length > 0);
         setHasMore(more);
         setNextOffset(more ? res.next_offset : null);
@@ -287,6 +323,7 @@ export function ExpensesPage({
       });
       setTotalCount(res.total_count);
       setTotalSpend(res.total_spend);
+      setTotalIncome(res.total_income ?? 0);
       const more = Boolean(res.has_more && res.items.length > 0);
       setHasMore(more);
       setNextOffset(more ? res.next_offset : null);
@@ -369,6 +406,7 @@ export function ExpensesPage({
     accountType !== 'all' ||
     accountId !== '' ||
     categoryId !== '' ||
+    incomeSource !== '' ||
     channel !== '' ||
     search.trim() !== '' ||
     hasDateFilter;
@@ -377,6 +415,7 @@ export function ExpensesPage({
     setAccountType('all');
     setAccountId('');
     setCategoryId('');
+    setIncomeSource('');
     setChannel('');
     setSearch('');
     setDebouncedSearch('');
@@ -418,46 +457,95 @@ export function ExpensesPage({
     <section>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Expenses</h1>
+          <h1 className="page-title">
+            {viewType === 'income'
+              ? 'Income'
+              : viewType === 'all'
+                ? 'All Activity'
+                : 'Expenses'}
+          </h1>
           <p className="page-subtitle">
-            Filter by date range, account, payment method, or category. Tap any row to edit.
+            {viewType === 'income'
+              ? 'Labeled income deposits • Internal transfers excluded by default. Tap any row to edit.'
+              : 'Filter by date range, account, payment method, or category. Tap any row to edit.'}
           </p>
         </div>
 
-        <div className="segmented" role="tablist" aria-label="Filter by account type">
-          <button
-            id="expenses-tab-all"
-            type="button"
-            className={`segmented-btn ${accountType === 'all' ? 'active' : ''}`}
-            onClick={() => {
-              setAccountType('all');
-              setAccountId('');
-            }}
-          >
-            All
-          </button>
-          <button
-            id="expenses-tab-credit"
-            type="button"
-            className={`segmented-btn ${accountType === 'credit' ? 'active' : ''}`}
-            onClick={() => {
-              setAccountType('credit');
-              setAccountId('');
-            }}
-          >
-            Credit Cards
-          </button>
-          <button
-            id="expenses-tab-checking"
-            type="button"
-            className={`segmented-btn ${accountType === 'depository' ? 'active' : ''}`}
-            onClick={() => {
-              setAccountType('depository');
-              setAccountId('');
-            }}
-          >
-            Checking
-          </button>
+        <div className="ledger-header-controls">
+          <div className="segmented ledger-view-segmented" role="tablist" aria-label="Transaction view">
+            <button
+              id="ledger-view-expenses"
+              type="button"
+              role="tab"
+              aria-selected={viewType === 'expenses'}
+              className={`segmented-btn ${viewType === 'expenses' ? 'active' : ''}`}
+              onClick={() => {
+                setViewType('expenses');
+                setIncomeSource('');
+              }}
+            >
+              Expenses
+            </button>
+            <button
+              id="ledger-view-income"
+              type="button"
+              role="tab"
+              aria-selected={viewType === 'income'}
+              className={`segmented-btn ${viewType === 'income' ? 'active' : ''}`}
+              onClick={() => {
+                setViewType('income');
+                setCategoryId('');
+              }}
+            >
+              Income
+            </button>
+            <button
+              id="ledger-view-all"
+              type="button"
+              role="tab"
+              aria-selected={viewType === 'all'}
+              className={`segmented-btn ${viewType === 'all' ? 'active' : ''}`}
+              onClick={() => setViewType('all')}
+            >
+              All
+            </button>
+          </div>
+
+          <div className="segmented" role="tablist" aria-label="Filter by account type">
+            <button
+              id="expenses-tab-all"
+              type="button"
+              className={`segmented-btn ${accountType === 'all' ? 'active' : ''}`}
+              onClick={() => {
+                setAccountType('all');
+                setAccountId('');
+              }}
+            >
+              All
+            </button>
+            <button
+              id="expenses-tab-credit"
+              type="button"
+              className={`segmented-btn ${accountType === 'credit' ? 'active' : ''}`}
+              onClick={() => {
+                setAccountType('credit');
+                setAccountId('');
+              }}
+            >
+              Credit Cards
+            </button>
+            <button
+              id="expenses-tab-checking"
+              type="button"
+              className={`segmented-btn ${accountType === 'depository' ? 'active' : ''}`}
+              onClick={() => {
+                setAccountType('depository');
+                setAccountId('');
+              }}
+            >
+              Checking
+            </button>
+          </div>
         </div>
       </div>
 
@@ -587,20 +675,37 @@ export function ExpensesPage({
             ))}
         </select>
 
-        <select
-          id="expenses-category-filter"
-          className="select"
-          aria-label="Filter by category"
-          value={categoryId}
-          onChange={(e) => setCategoryId(e.target.value)}
-        >
-          <option value="">All Categories</option>
-          {categories.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name}
-            </option>
-          ))}
-        </select>
+        {viewType === 'income' ? (
+          <select
+            id="expenses-income-source-filter"
+            className="select"
+            aria-label="Filter by income source"
+            value={incomeSource}
+            onChange={(e) => setIncomeSource(e.target.value)}
+          >
+            <option value="">All Income Sources</option>
+            {INCOME_SOURCE_OPTIONS.map((opt) => (
+              <option key={opt.slug} value={opt.slug}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <select
+            id="expenses-category-filter"
+            className="select"
+            aria-label="Filter by category"
+            value={categoryId}
+            onChange={(e) => setCategoryId(e.target.value)}
+          >
+            <option value="">All Categories</option>
+            {categories.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        )}
 
         <select
           id="expenses-channel-filter"
@@ -617,15 +722,17 @@ export function ExpensesPage({
           <option value="ach">ACH</option>
         </select>
 
-        <label className="toggle-label">
-          <input
-            id="expenses-transfers-toggle"
-            type="checkbox"
-            checked={includeTransfers}
-            onChange={(e) => setIncludeTransfers(e.target.checked)}
-          />
-          <span>Show transfers</span>
-        </label>
+        {viewType !== 'income' && (
+          <label className="toggle-label">
+            <input
+              id="expenses-transfers-toggle"
+              type="checkbox"
+              checked={includeTransfers}
+              onChange={(e) => setIncludeTransfers(e.target.checked)}
+            />
+            <span>Show transfers</span>
+          </label>
+        )}
 
         {hasActiveFilters && (
           <button type="button" className="btn btn-ghost btn-sm" onClick={clearFilters}>
@@ -642,12 +749,19 @@ export function ExpensesPage({
             {items.length < totalCount ? (
               <span>
                 Showing <strong className="tabular">{items.length}</strong> of{' '}
-                <strong className="tabular">{totalCount}</strong> transactions
+                <strong className="tabular">{totalCount}</strong>{' '}
+                {viewType === 'income' ? 'incomes' : 'transactions'}
               </span>
             ) : (
               <span>
                 Showing <strong className="tabular">{totalCount}</strong>{' '}
-                {totalCount === 1 ? 'transaction' : 'transactions'}
+                {viewType === 'income'
+                  ? totalCount === 1
+                    ? 'income'
+                    : 'incomes'
+                  : totalCount === 1
+                    ? 'transaction'
+                    : 'transactions'}
               </span>
             )}
             {syncing && (
@@ -657,8 +771,31 @@ export function ExpensesPage({
               </span>
             )}
           </span>
-          <span className="tabular">
-            Net Spending: <strong>{formatCurrency(totalSpend)}</strong>
+          <span className="ledger-summary-totals tabular">
+            {viewType === 'income' ? (
+              <span>
+                Total Income:{' '}
+                <strong className="income-val-pos">
+                  {totalIncome > 0 ? `+${formatCurrency(totalIncome)}` : formatCurrency(0)}
+                </strong>
+              </span>
+            ) : viewType === 'all' ? (
+              <>
+                {totalIncome > 0 && (
+                  <span>
+                    Income:{' '}
+                    <strong className="income-val-pos">+{formatCurrency(totalIncome)}</strong>
+                  </span>
+                )}
+                <span>
+                  Spending: <strong>{formatCurrency(totalSpend)}</strong>
+                </span>
+              </>
+            ) : (
+              <span>
+                Net Spending: <strong>{formatCurrency(totalSpend)}</strong>
+              </span>
+            )}
           </span>
         </div>
       )}
@@ -666,7 +803,7 @@ export function ExpensesPage({
       {/* Transaction Groups */}
       {loading ? (
         <div className="card" style={{ padding: 36, textAlign: 'center', color: 'var(--ink-muted)' }}>
-          Loading expenses…
+          {viewType === 'income' ? 'Loading income…' : 'Loading expenses…'}
         </div>
       ) : groupedByDate.length === 0 ? (
         <div className="card" style={{ padding: 36, textAlign: 'center', color: 'var(--ink-muted)' }}>
@@ -681,6 +818,8 @@ export function ExpensesPage({
                 Retry
               </button>
             </div>
+          ) : viewType === 'income' ? (
+            'No income transactions match your filters. Paired internal transfers are excluded by default.'
           ) : (
             'No transactions match your current filters.'
           )}
@@ -691,96 +830,124 @@ export function ExpensesPage({
             <div key={txDate} className="date-group">
               <div className="date-group-header">{formatFullDateHeader(txDate)}</div>
               <div className="tx-list-card">
-                {txs.map((tx) => (
-                  <button
-                    key={tx.id}
-                    id={`tx-row-${tx.id}`}
-                    type="button"
-                    className="tx-row"
-                    onClick={() => setEditingTx(tx)}
-                  >
-                    <div className="tx-left">
-                      <MerchantAvatar
-                        name={tx.merchant_name}
-                        color={tx.category_color}
-                        muted={tx.is_transfer}
-                      />
-                      <div className="tx-main">
-                        <div className="tx-merchant">
-                          <span>{tx.merchant_name}</span>
-                          {tx.is_pending && <span className="pill pill-pending">Pending</span>}
-                          {tx.is_transfer && (
-                            <span
-                              className={`pill ${
-                                tx.transfer_partner ? 'pill-paired' : 'pill-transfer'
-                              }`}
-                            >
-                              {tx.transfer_partner && <Link2 size={11} />}
-                              <span>
-                                {tx.transfer_match_type === 'same_card_offset' ||
-                                tx.transfer_match_type === 'same_account_offset'
-                                  ? 'Paired Offset'
-                                  : tx.transfer_match_type === 'cross_account'
-                                    ? 'Paired Transfer'
-                                    : tx.transfer_partner
-                                      ? 'Paired'
-                                      : 'Transfer'}
+                {txs.map((tx) => {
+                  const isIncomeRow = Boolean(tx.is_income && !tx.is_transfer);
+                  const avatarColor = isIncomeRow
+                    ? INCOME_SOURCE_COLOR_MAP[tx.income_source || ''] ?? '#34C759'
+                    : tx.category_color;
+                  return (
+                    <button
+                      key={tx.id}
+                      id={`tx-row-${tx.id}`}
+                      type="button"
+                      className="tx-row"
+                      onClick={() => setEditingTx(tx)}
+                    >
+                      <div className="tx-left">
+                        <MerchantAvatar
+                          name={tx.merchant_name}
+                          color={avatarColor}
+                          muted={tx.is_transfer}
+                        />
+                        <div className="tx-main">
+                          <div className="tx-merchant">
+                            <span>{tx.merchant_name}</span>
+                            {tx.is_pending && <span className="pill pill-pending">Pending</span>}
+                            {isIncomeRow && (
+                              <span className="pill pill-income">
+                                <TrendingUp size={11} />
+                                <span>Income</span>
                               </span>
-                            </span>
-                          )}
-                        </div>
-                        <div className="tx-meta">
-                          <span>
-                            {tx.account_name} ••{tx.account_mask}
-                          </span>
-                          <span className="pill pill-category">{tx.category_name}</span>
-                          {!tx.is_transfer && (
-                            <span
-                              className={`pill tabular ${
-                                tx.category_confidence === 100
-                                  ? 'pill-verified'
-                                  : tx.category_confidence < 50
-                                    ? 'pill-pending'
-                                    : 'pill-transfer'
-                              }`}
-                              title={`Bank code: ${tx.bank_category_code || 'N/A'} (${tx.bank_category_label || 'None'})`}
-                            >
-                              {tx.category_confidence === 100
-                                ? '100% ✓'
-                                : `${tx.category_confidence}%`}
-                            </span>
-                          )}
-                          {tx.payment_channel !== 'card' && (
-                            <span className="pill pill-channel">
-                              {CHANNEL_LABELS[tx.payment_channel] ?? tx.payment_channel}
-                            </span>
-                          )}
-                        </div>
-                        {tx.transfer_partner && (
-                          <div className="tx-pair-hint">
-                            <Link2 size={11} />
-                            <span>
-                              Paired with {tx.transfer_partner.merchant_name} (
-                              {formatCurrency(tx.transfer_partner.amount)} ·{' '}
-                              {formatShortDate(tx.transfer_partner.date)})
-                            </span>
+                            )}
+                            {tx.is_transfer && (
+                              <span
+                                className={`pill ${
+                                  tx.transfer_partner ? 'pill-paired' : 'pill-transfer'
+                                }`}
+                              >
+                                {tx.transfer_partner && <Link2 size={11} />}
+                                <span>
+                                  {tx.transfer_match_type === 'same_card_offset' ||
+                                  tx.transfer_match_type === 'same_account_offset'
+                                    ? 'Paired Offset'
+                                    : tx.transfer_match_type === 'cross_account'
+                                      ? 'Paired Transfer'
+                                      : tx.transfer_partner
+                                        ? 'Paired'
+                                        : 'Transfer'}
+                                </span>
+                              </span>
+                            )}
                           </div>
-                        )}
-                        {tx.user_note && <div className="tx-note">{tx.user_note}</div>}
+                          <div className="tx-meta">
+                            <span>
+                              {tx.account_name} ••{tx.account_mask}
+                            </span>
+                            {isIncomeRow ? (
+                              <span className="pill pill-income-source">
+                                {tx.income_source_label || 'Other Income'}
+                              </span>
+                            ) : (
+                              <>
+                                <span className="pill pill-category">{tx.category_name}</span>
+                                {!tx.is_transfer && (
+                                  <span
+                                    className={`pill tabular ${
+                                      tx.category_confidence === 100
+                                        ? 'pill-verified'
+                                        : tx.category_confidence < 50
+                                          ? 'pill-pending'
+                                          : 'pill-transfer'
+                                    }`}
+                                    title={`Bank code: ${tx.bank_category_code || 'N/A'} (${tx.bank_category_label || 'None'})`}
+                                  >
+                                    {tx.category_confidence === 100
+                                      ? '100% ✓'
+                                      : `${tx.category_confidence}%`}
+                                  </span>
+                                )}
+                              </>
+                            )}
+                            {tx.payment_channel !== 'card' && (
+                              <span className="pill pill-channel">
+                                {CHANNEL_LABELS[tx.payment_channel] ?? tx.payment_channel}
+                              </span>
+                            )}
+                          </div>
+                          {tx.transfer_partner && (
+                            <div className="tx-pair-hint">
+                              <Link2 size={11} />
+                              <span>
+                                Paired with {tx.transfer_partner.merchant_name} (
+                                {formatCurrency(tx.transfer_partner.amount)} ·{' '}
+                                {formatShortDate(tx.transfer_partner.date)})
+                              </span>
+                            </div>
+                          )}
+                          {tx.user_note && <div className="tx-note">{tx.user_note}</div>}
+                        </div>
                       </div>
-                    </div>
 
-                    <div className="tx-right">
-                      <div
-                        className={`tx-amount tabular ${
-                          tx.is_transfer ? 'transfer' : tx.amount < 0 ? 'credit-offset' : ''
-                        }`}
-                      >
-                        {formatCurrency(tx.amount)}
+                      <div className="tx-right">
+                        <div
+                          className={`tx-amount tabular ${
+                            tx.is_transfer
+                              ? 'transfer'
+                              : isIncomeRow
+                                ? 'income-pos'
+                                : tx.amount < 0
+                                  ? 'credit-offset'
+                                  : ''
+                          }`}
+                        >
+                          {isIncomeRow
+                            ? `+${formatCurrency(Math.abs(tx.amount))}`
+                            : formatCurrency(tx.amount)}
+                        </div>
                       </div>
-                    </div>
-                  </button>
-                ))}
+                    </button>
+                  );
+                })}
               </div>
             </div>
           ))}

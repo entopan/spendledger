@@ -600,11 +600,11 @@ def test_plaid_hosted_link_sync_update_mode_and_unlink(client: TestClient, monke
     assert raw_token.startswith(ENCRYPTED_PREFIX)
     assert "access-sandbox-xyz" not in raw_token
 
-    # 4. Verify mapping: Under Option B (pure rigid pairing), unpaired inflows stay visible,
+    # 4. Verify mapping: Payroll auto-labeled as salary income (excluded from spending),
     #    Zelle stays low-conf spending, and Amazon is capped at 48%.
     txs = client.get("/api/transactions").json()["items"]
-    assert len(txs) == 4
-    assert all(t["is_transfer"] is False for t in txs)
+    assert len(txs) == 3
+    assert all(t["is_transfer"] is False and t["is_income"] is False for t in txs)
     by_merchant = {t["merchant_name"]: t for t in txs}
     assert by_merchant["Trader Joe's"]["category_name"] == "Groceries"
     assert by_merchant["Trader Joe's"]["category_confidence"] == 92
@@ -613,7 +613,17 @@ def test_plaid_hosted_link_sync_update_mode_and_unlink(client: TestClient, monke
     assert by_merchant["Zelle to Alex"]["category_confidence"] <= 25
     assert by_merchant["Amazon"]["category_name"] == "Shopping"
     assert by_merchant["Amazon"]["category_confidence"] == 48
-    assert by_merchant["PAYROLL DIRECT DEPOSIT"]["amount"] == -3500.00
+
+    income_res = client.get("/api/transactions?tx_type=income").json()
+    assert income_res["total_count"] == 1
+    assert income_res["total_income"] == 3500.00
+    assert income_res["items"][0]["merchant_name"] == "PAYROLL DIRECT DEPOSIT"
+    assert income_res["items"][0]["is_income"] is True
+    assert income_res["items"][0]["income_source"] == "salary"
+    assert income_res["items"][0]["is_transfer"] is False
+
+    all_res = client.get("/api/transactions?tx_type=all").json()
+    assert all_res["total_count"] == 4
 
     # 5. Simulate ITEM_LOGIN_REQUIRED -> marks institution needs_reauth, then repair via Update Mode
     err_sync = client.post(f"/api/accounts/{inst_id}/sync")
@@ -2009,6 +2019,206 @@ def test_no_duplicate_transfer_pairing_invariants(client: TestClient):
             conn.execute(
                 "UPDATE transactions SET transfer_pair_id = 'tx_dup_clear_old' WHERE id = 'tx_dup_clear_old'"
             )
+
+
+def test_income_auto_detection_transfer_exclusion_manual_overrides_and_summary(
+    client: TestClient,
+):
+    """Verify Income labeling, source classification, transfer exclusion, manual overrides, and Cash Flow summary."""
+    from datetime import date
+
+    today = date.today()
+    ym = f"{today.year:04d}-{today.month:02d}"
+    d01 = f"{ym}-01"
+    d02 = f"{ym}-02"
+    d03 = f"{ym}-03"
+    d04 = f"{ym}-04"
+    d05 = f"{ym}-05"
+
+    with get_db() as conn:
+        cat_other = conn.execute(
+            "SELECT id FROM categories WHERE user_id = 'usr_owner' AND is_default_other = 1"
+        ).fetchone()["id"]
+        cat_shop = conn.execute(
+            "SELECT id FROM categories WHERE user_id = 'usr_owner' AND name = 'Shopping'"
+        ).fetchone()["id"]
+
+        conn.execute(
+            """
+            INSERT INTO institutions (
+                id, user_id, provider_item_id, provider_institution_id, name,
+                provider_type, status, created_at
+            )
+            VALUES
+                ('inst_chk', 'usr_owner', 'item_chk', 'ins_chk', 'Chase', 'plaid', 'connected', '2026-01-01T00:00:00Z'),
+                ('inst_card', 'usr_owner', 'item_card', 'ins_card', 'American Express', 'plaid', 'connected', '2026-01-01T00:00:00Z')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO accounts (
+                id, user_id, institution_id, provider_account_id, name, mask, type, subtype, current_balance
+            )
+            VALUES
+                ('acc_chk', 'usr_owner', 'inst_chk', 'pa_chk', 'Chase Checking', '1001', 'depository', 'checking', 9000.0),
+                ('acc_sav', 'usr_owner', 'inst_chk', 'pa_sav', 'Chase Savings', '1002', 'depository', 'savings', 15000.0),
+                ('acc_card', 'usr_owner', 'inst_card', 'pa_card', 'Amex Platinum', '2001', 'credit', 'credit card', 800.0)
+            """
+        )
+
+        rows = [
+            # --- True Income deposits on Checking/Savings (MUST auto-label as income) ---
+            ("tx_inc_salary", "acc_chk", d01, "Gusto Payroll", "ACH DIRECT DEPOSIT GUSTO PAYROLL", -4000.00, "ach", "INCOME", "INCOME_WAGES", cat_other),
+            ("tx_inc_bonus", "acc_chk", d02, "Annual Performance Bonus", "ACH DIRECT DEP Q4 BONUS", -1000.00, "ach", "INCOME", "INCOME_WAGES", cat_other),
+            ("tx_inc_interest", "acc_sav", d03, "Savings Interest Paid", "MONTHLY APY INTEREST PAID", -45.00, "ach", "INCOME", "INCOME_INTEREST_EARNED", cat_other),
+            ("tx_inc_tax", "acc_chk", d04, "IRS Tax Refund", "IRS TREAS 310 TAX REFUND", -255.00, "ach", "INCOME", "INCOME_TAX_REFUND", cat_other),
+            ("tx_inc_side", "acc_chk", d04, "Stripe Payout", "STRIPE PAYOUT CONSULTING", -300.00, "ach", "TRANSFER_IN", "TRANSFER_IN_OTHER", cat_other),
+            # --- Paired Internal Transfers (MUST ALWAYS be excluded from income!) ---
+            ("tx_tr_out", "acc_chk", d02, "Transfer to Savings", "ONLINE TRANSFER TO SAVINGS 1002", 500.00, "ach", "TRANSFER_OUT", "TRANSFER_OUT_ACCOUNT_TRANSFER", cat_other),
+            ("tx_tr_in", "acc_sav", d02, "Transfer from Checking", "ONLINE TRANSFER FROM CHECKING 1001", -500.00, "ach", "TRANSFER_IN", "TRANSFER_IN_ACCOUNT_TRANSFER", cat_other),
+            ("tx_ccpay_out", "acc_chk", d03, "AMEX EPAYMENT", "ACH PAYMENT AMEX PLATINUM", 1200.00, "ach", "LOAN_PAYMENTS", "LOAN_PAYMENTS_CREDIT_CARD_PAYMENT", cat_other),
+            ("tx_ccpay_in", "acc_card", d04, "ONLINE PAYMENT - THANK YOU", "ONLINE PAYMENT - THANK YOU", -1200.00, "ach", "LOAN_PAYMENTS", "LOAN_PAYMENTS_CREDIT_CARD_PAYMENT", cat_other),
+            # --- Same-card Amex perk offset (MUST pair as transfer, NOT income!) ---
+            ("tx_clear_out", "acc_card", d01, "CLEAR *CLEARME.COM", "CLEAR *CLEARME.COM", 209.00, "card", "TRAVEL", "TRAVEL_OTHER", cat_other),
+            ("tx_clear_in", "acc_card", d03, "AMEX CLEAR CREDIT", "AMEX CLEAR CREDIT", -209.00, "card", "INCOME", "INCOME_OTHER_INCOME", cat_other),
+            # --- Real expenses + partial credit card perk (MUST stay expense offset, NOT income!) ---
+            ("tx_saks_buy", "acc_card", d02, "Saks Fifth Avenue", "SAKS FIFTH AVENUE", 200.00, "card", "GENERAL_MERCHANDISE", "GENERAL_MERCHANDISE", cat_shop),
+            ("tx_saks_perk", "acc_card", d04, "Shop Saks with Platinum", "SHOP SAKS WITH PLATINUM", -50.00, "card", "INCOME", "INCOME_OTHER_INCOME", cat_shop),
+            ("tx_grocery", "acc_card", d03, "Trader Joe's", "TRADER JOES", 150.00, "card", "FOOD_AND_DRINK", "FOOD_AND_DRINK_GROCERIES", cat_other),
+            # --- Unpaired checking internal-transfer text (MUST NOT auto-label as income) ---
+            ("tx_unpaired_tr", "acc_chk", d05, "External Savings Transfer", "INTERNAL TRANSFER FROM BROKERAGE", -400.00, "ach", "TRANSFER_IN", "TRANSFER_IN_ACCOUNT_TRANSFER", cat_other),
+            # --- Unpaired credit card bill payment (MUST NOT auto-label as income) ---
+            ("tx_unpaired_ccpay", "acc_card", d05, "ONLINE PAYMENT - THANK YOU", "ONLINE PAYMENT - THANK YOU", -800.00, "ach", "LOAN_PAYMENTS", "LOAN_PAYMENTS_CREDIT_CARD_PAYMENT", cat_other),
+        ]
+        for tid, acc, dt, merch, raw, amt, ch, bc, bl, cid in rows:
+            conn.execute(
+                """
+                INSERT INTO transactions (
+                    id, user_id, account_id, provider_tx_id, date, posted_date,
+                    merchant_name, raw_description, amount, payment_channel,
+                    bank_category_code, bank_category_label,
+                    category_id, category_confidence, is_pending, is_transfer
+                )
+                VALUES (?, 'usr_owner', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 40, 0, 0)
+                """,
+                (tid, acc, f"p_{tid}", dt, dt, merch, raw, amt, ch, bc, bl, cid),
+            )
+
+    # Run transfer pairing + income reconciliation
+    rec = client.post("/api/transactions/reconcile-transfers")
+    assert rec.status_code == 200
+    assert rec.json()["total_pairs"] == 3  # Savings transfer + CC payment + CLEAR offset
+
+    # 1. Verify Income view shows ONLY the 5 real income deposits (zero internal transfers, zero card perks!)
+    inc_list = client.get("/api/transactions?tx_type=income&limit=100").json()
+    inc_by_id = {t["id"]: t for t in inc_list["items"]}
+    assert set(inc_by_id.keys()) == {
+        "tx_inc_salary",
+        "tx_inc_bonus",
+        "tx_inc_interest",
+        "tx_inc_tax",
+        "tx_inc_side",
+    }
+    assert inc_by_id["tx_inc_salary"]["income_source"] == "salary"
+    assert inc_by_id["tx_inc_salary"]["income_source_label"] == "Salary / Payroll"
+    assert inc_by_id["tx_inc_bonus"]["income_source"] == "bonus"
+    assert inc_by_id["tx_inc_interest"]["income_source"] == "interest"
+    assert inc_by_id["tx_inc_tax"]["income_source"] == "reimbursement"
+    assert inc_by_id["tx_inc_side"]["income_source"] == "side_income"
+    assert inc_list["total_income"] == 5600.00  # 4000 + 1000 + 45 + 255 + 300
+
+    # Filter Income by source
+    salary_only = client.get("/api/transactions?tx_type=income&income_source=salary").json()
+    assert salary_only["total_count"] == 1
+    assert salary_only["total_income"] == 4000.00
+
+    # Even with include_transfers=true, tx_type=income strictly excludes internal transfers!
+    inc_even_with_tr = client.get(
+        "/api/transactions?tx_type=income&include_transfers=true&limit=100"
+    ).json()
+    assert inc_even_with_tr["total_count"] == 5
+
+    # 2. Verify Swipe Review Queue excludes all Income transactions (even though confidence=40)
+    queue_ids = {
+        c["transaction"]["id"]
+        for c in client.get("/api/transactions/review-queue?limit=50").json()["items"]
+    }
+    assert not (queue_ids & set(inc_by_id.keys()))
+    assert "tx_grocery" in queue_ids
+
+    # 3. Verify Overview Summary math (Income vs Spending vs Net Cash Flow vs Savings Rate)
+    # Remove the two unpaired negative non-income test rows first? Wait: check exact net spending:
+    # Unpaired expenses = 200 (Saks) - 50 (Saks perk) + 150 (TJ) - 400 (unpaired tr) - 800 (unpaired ccpay) = -900.
+    # Let's check exact values AND then test summary after manually marking those two as transfers!
+    summary = client.get("/api/summary?period=this_month").json()
+    assert summary["total_income"] == 5600.00
+    assert summary["income_count"] == 5
+    assert summary["net_cash_flow"] == round(5600.00 - summary["total_spend"], 2)
+    by_src = {item["source"]: item for item in summary["by_income_source"]}
+    assert by_src["salary"]["total"] == 4000.00
+    assert by_src["bonus"]["total"] == 1000.00
+    assert by_src["interest"]["total"] == 45.00
+    assert by_src["reimbursement"]["total"] == 255.00
+    assert by_src["side_income"]["total"] == 300.00
+
+    # Mark the two unpaired external transfers manually as transfers -> spend becomes cleanly $300 ($200 - $50 + $150)
+    assert client.patch("/api/transactions/tx_unpaired_tr", json={"is_transfer": True}).status_code == 200
+    assert client.patch("/api/transactions/tx_unpaired_ccpay", json={"is_transfer": True}).status_code == 200
+    clean_summary = client.get("/api/summary?period=this_month").json()
+    assert clean_summary["total_spend"] == 300.00
+    assert clean_summary["total_income"] == 5600.00
+    assert clean_summary["net_cash_flow"] == 5300.00
+    assert clean_summary["savings_rate"] == round((5300.00 / 5600.00) * 100.0, 1)
+
+    # 4. Verify manual overrides & mutual exclusion with internal transfers:
+    # Cannot set both is_transfer=True and is_income=True
+    bad = client.patch(
+        "/api/transactions/tx_inc_side", json={"is_transfer": True, "is_income": True}
+    )
+    assert bad.status_code == 400
+
+    # Manually relabeling tx_inc_side -> other_income + unmarking tx_inc_tax -> locked against re-reconcile
+    relabel = client.patch(
+        "/api/transactions/tx_inc_side", json={"is_income": True, "income_source": "other_income"}
+    )
+    assert relabel.status_code == 200
+    assert relabel.json()["income_source"] == "other_income"
+    assert relabel.json()["income_locked"] is True
+
+    unmark = client.patch("/api/transactions/tx_inc_tax", json={"is_income": False})
+    assert unmark.status_code == 200
+    assert unmark.json()["is_income"] is False
+    assert unmark.json()["income_locked"] is True
+
+    # Re-running reconciliation preserves both manual income locks
+    client.post("/api/transactions/reconcile-transfers")
+    after_rec_inc = {
+        t["id"]: t for t in client.get("/api/transactions?tx_type=income&limit=100").json()["items"]
+    }
+    assert "tx_inc_tax" not in after_rec_inc
+    assert after_rec_inc["tx_inc_side"]["income_source"] == "other_income"
+
+    # Labeling a paired transfer (tx_tr_in) as Income symmetrically unpairs BOTH halves first!
+    conv = client.patch(
+        "/api/transactions/tx_tr_in", json={"is_income": True, "income_source": "side_income"}
+    )
+    assert conv.status_code == 200
+    assert conv.json()["is_income"] is True
+    assert conv.json()["is_transfer"] is False
+    assert conv.json()["transfer_pair_id"] is None
+    all_after_conv = {
+        t["id"]: t
+        for t in client.get("/api/transactions?tx_type=all&include_transfers=true&limit=100").json()["items"]
+    }
+    assert all_after_conv["tx_tr_out"]["is_transfer"] is False
+    assert all_after_conv["tx_tr_out"]["transfer_pair_id"] is None
+
+    # Pairing an income transaction (tx_tr_in) back with tx_tr_out immediately clears is_income!
+    re_pair = client.post("/api/transactions/tx_tr_in/pair", json={"partner_tx_id": "tx_tr_out"})
+    assert re_pair.status_code == 200
+    assert re_pair.json()["is_transfer"] is True
+    assert re_pair.json()["is_income"] is False
+    assert re_pair.json()["income_source"] == ""
 
 
 

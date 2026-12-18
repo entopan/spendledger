@@ -1,7 +1,22 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeftRight, CheckCircle2, ChevronDown, ChevronUp, Link2, Unlink, X } from 'lucide-react';
+import {
+  ArrowLeftRight,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Link2,
+  TrendingUp,
+  Unlink,
+  X,
+} from 'lucide-react';
 import { api, formatCurrency, formatFullDateHeader, formatShortDate } from '../api/client';
-import type { Category, Transaction, TransferCandidate, TransferMatchType } from '../types/finance';
+import {
+  INCOME_SOURCE_OPTIONS,
+  type Category,
+  type Transaction,
+  type TransferCandidate,
+  type TransferMatchType,
+} from '../types/finance';
 
 interface TransactionSheetProps {
   transaction: Transaction | null;
@@ -36,6 +51,8 @@ export function TransactionSheet({
   const [categoryId, setCategoryId] = useState('');
   const [userNote, setUserNote] = useState('');
   const [isTransfer, setIsTransfer] = useState(false);
+  const [isIncome, setIsIncome] = useState(false);
+  const [incomeSource, setIncomeSource] = useState('other_income');
   const [saving, setSaving] = useState(false);
   const [pairBusy, setPairBusy] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -50,6 +67,8 @@ export function TransactionSheet({
     setCategoryId(transaction.category_id);
     setUserNote(transaction.user_note);
     setIsTransfer(transaction.is_transfer);
+    setIsIncome(Boolean(transaction.is_income && !transaction.is_transfer));
+    setIncomeSource(transaction.income_source || 'other_income');
     setPickerOpen(false);
     setCandidates([]);
     setError(null);
@@ -84,6 +103,7 @@ export function TransactionSheet({
       const updated = await api.pairTransaction(activeTx.id, partnerId);
       setActiveTx(updated);
       setIsTransfer(updated.is_transfer);
+      setIsIncome(false);
       setPickerOpen(false);
       onSaved(updated);
     } catch (err) {
@@ -100,11 +120,31 @@ export function TransactionSheet({
       const updated = await api.unpairTransaction(activeTx.id);
       setActiveTx(updated);
       setIsTransfer(updated.is_transfer);
+      setIsIncome(Boolean(updated.is_income));
+      if (updated.income_source) {
+        setIncomeSource(updated.income_source);
+      }
       onSaved(updated);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to unpair transactions.');
     } finally {
       setPairBusy(false);
+    }
+  };
+
+  const handleToggleIncome = (checked: boolean) => {
+    setIsIncome(checked);
+    if (checked) {
+      // Mutual exclusion: income cannot simultaneously be an internal transfer.
+      setIsTransfer(false);
+    }
+  };
+
+  const handleToggleTransfer = (checked: boolean) => {
+    setIsTransfer(checked);
+    if (checked) {
+      // Internal transfers are excluded from income by default.
+      setIsIncome(false);
     }
   };
 
@@ -115,17 +155,32 @@ export function TransactionSheet({
     try {
       const payload: {
         merchant_name: string;
-        category_id: string;
+        category_id?: string;
         user_note: string;
         is_transfer?: boolean;
+        is_income?: boolean;
+        income_source?: string;
       } = {
         merchant_name: merchantName.trim() || activeTx.merchant_name,
-        category_id: categoryId,
         user_note: userNote,
       };
+      if (!isIncome) {
+        payload.category_id = categoryId;
+      }
       if (isTransfer !== activeTx.is_transfer) {
         payload.is_transfer = isTransfer;
       }
+      const wasIncome = Boolean(activeTx.is_income && !activeTx.is_transfer);
+      const prevSource = activeTx.income_source || 'other_income';
+      if (isIncome !== wasIncome) {
+        payload.is_income = isIncome;
+        if (isIncome) {
+          payload.income_source = incomeSource;
+        }
+      } else if (isIncome && incomeSource !== prevSource) {
+        payload.income_source = incomeSource;
+      }
+
       const updated = await api.updateTransaction(activeTx.id, payload);
       onSaved(updated);
       onClose();
@@ -135,6 +190,10 @@ export function TransactionSheet({
       setSaving(false);
     }
   };
+
+  const displayAmount = isIncome
+    ? `+${formatCurrency(Math.abs(activeTx.amount))}`
+    : formatCurrency(activeTx.amount);
 
   return (
     <div
@@ -150,7 +209,7 @@ export function TransactionSheet({
         <div className="modal-header">
           <div>
             <h2 id="tx-sheet-title" className="modal-title">
-              Edit Expense
+              {isIncome ? 'Edit Income' : 'Edit Transaction'}
             </h2>
             <div className="card-meta">
               {formatFullDateHeader(activeTx.date)} • {activeTx.account_name} (••••{' '}
@@ -183,18 +242,30 @@ export function TransactionSheet({
             <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>Amount</div>
             <div
               className={`tabular ${
-                activeTx.is_transfer ? 'tx-amount transfer' : activeTx.amount < 0 ? 'credit-offset' : ''
+                isTransfer
+                  ? 'tx-amount transfer'
+                  : isIncome || activeTx.amount < 0
+                    ? 'credit-offset'
+                    : ''
               }`}
               style={{ fontFamily: 'var(--font-display)', fontSize: 24, fontWeight: 700 }}
             >
-              {formatCurrency(activeTx.amount)}
+              {displayAmount}
             </div>
           </div>
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+            {isIncome && (
+              <span className="pill pill-income">
+                <TrendingUp size={11} />
+                Income
+              </span>
+            )}
             <span className="pill pill-channel">{activeTx.payment_channel.toUpperCase()}</span>
-            <span className="pill pill-category tabular">
-              {activeTx.category_confidence}% reliable
-            </span>
+            {!isIncome && (
+              <span className="pill pill-category tabular">
+                {activeTx.category_confidence}% reliable
+              </span>
+            )}
             {activeTx.is_pending && <span className="pill pill-pending">Pending</span>}
           </div>
         </div>
@@ -240,7 +311,7 @@ export function TransactionSheet({
                 </div>
               </div>
               <div className="pair-footnote">
-                Both transactions cancel out and are excluded from spending totals.
+                Paired internal transfers are excluded from both spending and income totals.
               </div>
             </div>
           ) : (
@@ -266,7 +337,7 @@ export function TransactionSheet({
                     <div className="pair-candidates-empty">Looking for opposite transactions…</div>
                   ) : candidates.length === 0 ? (
                     <div className="pair-candidates-empty">
-                      No opposite-sign transactions found within 45 days.
+                      No unpaired opposite-sign transactions found within 45 days.
                     </div>
                   ) : (
                     candidates.map((cand) => (
@@ -330,9 +401,53 @@ export function TransactionSheet({
         )}
 
         <form onSubmit={handleSave}>
+          {/* Income Labeling Card */}
+          <div className={`income-toggle-box ${isIncome ? 'active' : ''}`}>
+            <label className="toggle-label" style={{ width: '100%' }}>
+              <input
+                id="tx-income-checkbox"
+                type="checkbox"
+                checked={isIncome}
+                onChange={(e) => handleToggleIncome(e.target.checked)}
+              />
+              <span className="income-toggle-text">
+                <strong>Label as Income</strong>
+                <span className="income-toggle-sub">
+                  Track in Income & Cash Flow (excluded from spending totals)
+                </span>
+              </span>
+            </label>
+
+            {isIncome && (
+              <div className="income-source-field">
+                <label htmlFor="tx-income-source-select" className="form-label">
+                  Income Source
+                </label>
+                <select
+                  id="tx-income-source-select"
+                  className="select"
+                  style={{ width: '100%' }}
+                  value={incomeSource}
+                  onChange={(e) => setIncomeSource(e.target.value)}
+                >
+                  {INCOME_SOURCE_OPTIONS.map((opt) => (
+                    <option key={opt.slug} value={opt.slug}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                {activeTx.transfer_partner && (
+                  <div className="income-unpair-warn">
+                    Saving as income will unpair this internal transfer.
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
           <div className="form-field">
             <label htmlFor="tx-merchant-input" className="form-label">
-              Merchant / Payee
+              {isIncome ? 'Payer / Source Description' : 'Merchant / Payee'}
             </label>
             <input
               id="tx-merchant-input"
@@ -343,32 +458,34 @@ export function TransactionSheet({
             />
           </div>
 
-          <div className="form-field">
-            <label htmlFor="tx-category-select" className="form-label">
-              Category (saving sets reliability to 100%)
-            </label>
-            <select
-              id="tx-category-select"
-              className="select"
-              value={categoryId}
-              onChange={(e) => setCategoryId(e.target.value)}
-            >
-              {categories.map((cat) => (
-                <option key={cat.id} value={cat.id}>
-                  {cat.name}
-                </option>
-              ))}
-            </select>
-          </div>
+          {!isIncome && (
+            <div className="form-field">
+              <label htmlFor="tx-category-select" className="form-label">
+                Category (saving sets reliability to 100%)
+              </label>
+              <select
+                id="tx-category-select"
+                className="select"
+                value={categoryId}
+                onChange={(e) => setCategoryId(e.target.value)}
+              >
+                {categories.map((cat) => (
+                  <option key={cat.id} value={cat.id}>
+                    {cat.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           <div className="form-field">
             <label htmlFor="tx-note-input" className="form-label">
-              Personal Note (helpful for Zelle, Venmo, or checks)
+              Personal Note (helpful for Zelle, Venmo, or deposits)
             </label>
             <input
               id="tx-note-input"
               className="input"
-              placeholder="e.g., Split dinner with friends, March yard work…"
+              placeholder="e.g., Q4 bonus, split dinner, tax refund…"
               value={userNote}
               onChange={(e) => setUserNote(e.target.value)}
             />
@@ -380,12 +497,12 @@ export function TransactionSheet({
                 id="tx-transfer-checkbox"
                 type="checkbox"
                 checked={isTransfer}
-                onChange={(e) => setIsTransfer(e.target.checked)}
+                onChange={(e) => handleToggleTransfer(e.target.checked)}
               />
               <span>
                 {activeTx.transfer_partner
                   ? 'Excluded as paired transfer (unchecking unpairs both transactions)'
-                  : 'Exclude from spending totals (manual internal transfer / credit card payment)'}
+                  : 'Exclude as internal transfer / credit card payment (excluded from spending & income)'}
               </span>
             </label>
           </div>

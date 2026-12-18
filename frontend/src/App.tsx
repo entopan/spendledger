@@ -52,6 +52,8 @@ export default function App() {
   const [drillCategoryId, setDrillCategoryId] = useState('');
   const [drillAccountId, setDrillAccountId] = useState('');
   const [drillSearch, setDrillSearch] = useState('');
+  const [drillViewType, setDrillViewType] = useState<'expenses' | 'income' | 'all'>('expenses');
+  const [drillIncomeSource, setDrillIncomeSource] = useState('');
   const [refreshKey, setRefreshKey] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -70,6 +72,8 @@ export default function App() {
     setDrillCategoryId('');
     setDrillAccountId('');
     setDrillSearch('');
+    setDrillViewType('expenses');
+    setDrillIncomeSource('');
   }, []);
 
   const showToast = useCallback((message: string) => {
@@ -368,6 +372,8 @@ export default function App() {
   const drillToCategory = (categoryId: string) => {
     setDrillAccountId('');
     setDrillSearch('');
+    setDrillIncomeSource('');
+    setDrillViewType('expenses');
     setDrillCategoryId(categoryId);
     setActiveTab('expenses');
   };
@@ -375,6 +381,8 @@ export default function App() {
   const drillToAccount = (accountId: string) => {
     setDrillCategoryId('');
     setDrillSearch('');
+    setDrillIncomeSource('');
+    setDrillViewType('expenses');
     setDrillAccountId(accountId);
     setActiveTab('expenses');
   };
@@ -382,7 +390,18 @@ export default function App() {
   const drillToMerchant = (merchantName: string) => {
     setDrillCategoryId('');
     setDrillAccountId('');
+    setDrillIncomeSource('');
+    setDrillViewType('expenses');
     setDrillSearch(merchantName);
+    setActiveTab('expenses');
+  };
+
+  const drillToIncome = (incomeSource = '') => {
+    setDrillCategoryId('');
+    setDrillAccountId('');
+    setDrillSearch('');
+    setDrillViewType('income');
+    setDrillIncomeSource(incomeSource);
     setActiveTab('expenses');
   };
 
@@ -424,6 +443,8 @@ export default function App() {
             setDrillCategoryId('');
             setDrillAccountId('');
             setDrillSearch('');
+            setDrillIncomeSource('');
+            setDrillViewType('expenses');
           }
           setActiveTab(tab);
         }}
@@ -450,6 +471,7 @@ export default function App() {
             onChangeScope={setAccountScope}
             onDrillToCategory={drillToCategory}
             onDrillToAccount={drillToAccount}
+            onDrillToIncome={drillToIncome}
             onOpenLinkModal={openNewLinkModal}
           />
         )}
@@ -471,16 +493,19 @@ export default function App() {
             initialCategoryId={drillCategoryId}
             initialAccountId={drillAccountId}
             initialSearch={drillSearch}
+            initialViewType={drillViewType}
+            initialIncomeSource={drillIncomeSource}
             refreshKey={refreshKey}
             syncing={syncing}
             onClearExternalFilters={() => {
               setDrillCategoryId('');
               setDrillAccountId('');
               setDrillSearch('');
+              setDrillIncomeSource('');
             }}
             onDataMutated={() => {
               bumpRefresh();
-              showToast('Expense updated (100% reliable).');
+              showToast('Transaction updated.');
             }}
             onOpenLinkModal={openNewLinkModal}
           />

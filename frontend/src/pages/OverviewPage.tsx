@@ -3,9 +3,11 @@ import {
   ArrowDownRight,
   ArrowUpRight,
   Building2,
+  ChevronRight,
   Plus,
+  TrendingUp,
 } from 'lucide-react';
-import { formatCurrency } from '../api/client';
+import { formatCurrency, formatSignedCurrency } from '../api/client';
 import { DonutChart } from '../components/DonutChart';
 import { MerchantAvatar } from '../components/MerchantAvatar';
 import { MonthlyBarChart } from '../components/MonthlyBarChart';
@@ -21,6 +23,7 @@ interface OverviewPageProps {
   onChangeScope: (s: AccountType | 'all') => void;
   onDrillToCategory: (categoryId: string) => void;
   onDrillToAccount: (accountId: string) => void;
+  onDrillToIncome: (incomeSource?: string) => void;
   onOpenLinkModal: () => void;
 }
 
@@ -40,6 +43,7 @@ export function OverviewPage({
   onChangeScope,
   onDrillToCategory,
   onDrillToAccount,
+  onDrillToIncome,
   onOpenLinkModal,
 }: OverviewPageProps) {
   const [hoveredCatId, setHoveredCatId] = useState<string | null>(null);
@@ -243,6 +247,101 @@ export function OverviewPage({
                 </span>
               </div>
             </div>
+          </div>
+
+          {/* Income & Cash Flow Card */}
+          <div className="card income-summary-card" id="overview-income-card">
+            <div className="income-summary-header">
+              <div className="income-summary-title-wrap">
+                <span className="income-summary-icon" aria-hidden="true">
+                  <TrendingUp size={15} />
+                </span>
+                <div>
+                  <h2 className="card-title" style={{ margin: 0 }}>
+                    Income & Cash Flow
+                  </h2>
+                  <div className="card-meta">
+                    {summary.income_count > 0
+                      ? `${summary.income_count} ${
+                          summary.income_count === 1 ? 'income deposit' : 'income deposits'
+                        } • Internal transfers excluded`
+                      : 'Internal transfers excluded by default'}
+                  </div>
+                </div>
+              </div>
+              <button
+                id="overview-view-income-btn"
+                type="button"
+                className="income-view-btn"
+                onClick={() => onDrillToIncome()}
+              >
+                <span>View Income</span>
+                <ChevronRight size={14} />
+              </button>
+            </div>
+
+            <div className="split-row income-split-row">
+              <div className="split-stat">
+                <span className="split-stat-label">
+                  <span className="split-dot" style={{ background: 'var(--checking-color)' }} />
+                  Income
+                </span>
+                <span className="split-stat-val tabular income-val-pos">
+                  {summary.total_income > 0
+                    ? `+${formatCurrency(summary.total_income)}`
+                    : formatCurrency(0)}
+                </span>
+              </div>
+              <div className="split-stat">
+                <span className="split-stat-label">Net Cash Flow</span>
+                <span
+                  className={`split-stat-val tabular ${
+                    summary.net_cash_flow > 0
+                      ? 'income-val-pos'
+                      : summary.net_cash_flow < 0
+                        ? 'income-val-neg'
+                        : ''
+                  }`}
+                >
+                  {formatSignedCurrency(summary.net_cash_flow)}
+                </span>
+              </div>
+              <div className="split-stat">
+                <span className="split-stat-label">Saved</span>
+                <span className="split-stat-val tabular">
+                  {summary.savings_rate !== null ? `${summary.savings_rate}%` : '—'}
+                </span>
+              </div>
+            </div>
+
+            {summary.by_income_source.length > 0 ? (
+              <div className="income-source-chips" aria-label="Income by source">
+                {summary.by_income_source.map((item) => (
+                  <button
+                    key={item.source}
+                    id={`overview-income-source-${item.source}`}
+                    type="button"
+                    className="income-source-chip"
+                    onClick={() => onDrillToIncome(item.source)}
+                  >
+                    <span
+                      className="split-dot"
+                      style={{ background: item.color }}
+                      aria-hidden="true"
+                    />
+                    <span className="income-source-chip-label">{item.label}</span>
+                    <span className="income-source-chip-val tabular">
+                      +{formatCurrency(item.total)}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div className="income-empty-hint">
+                No income labeled in this period yet. Tap any deposit in Expenses to label it as
+                income.
+              </div>
+            )}
           </div>
 
           <div className="overview-two-col">

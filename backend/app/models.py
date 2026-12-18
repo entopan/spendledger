@@ -242,12 +242,18 @@ class TransactionOut(BaseModel):
     transfer_match_type: str = ""
     transfer_locked: bool = False
     transfer_partner: TransferPartnerSummary | None = None
+    is_income: bool = False
+    income_source: str = ""
+    income_source_label: str = ""
+    income_locked: bool = False
 
 
 class TransactionUpdate(BaseModel):
     category_id: str | None = None
     user_note: str | None = Field(default=None, max_length=240)
     is_transfer: bool | None = None
+    is_income: bool | None = None
+    income_source: str | None = Field(default=None, max_length=40)
     merchant_name: str | None = Field(default=None, min_length=1, max_length=80)
 
 
@@ -255,6 +261,7 @@ class TransactionListResponse(BaseModel):
     items: list[TransactionOut]
     total_count: int
     total_spend: float
+    total_income: float = 0.0
     has_more: bool = False
     next_offset: int | None = None
 
@@ -311,6 +318,15 @@ class CategorySummaryItem(BaseModel):
     transaction_count: int
 
 
+class IncomeSourceSummaryItem(BaseModel):
+    source: str
+    label: str
+    color: str
+    total: float
+    percentage: float
+    transaction_count: int
+
+
 class AccountSummaryItem(BaseModel):
     account_id: str
     account_name: str
@@ -328,6 +344,7 @@ class MonthlyTrendItem(BaseModel):
     total: float
     credit_total: float
     checking_total: float
+    income_total: float = 0.0
 
 
 class SummaryResponse(BaseModel):
@@ -341,7 +358,14 @@ class SummaryResponse(BaseModel):
     checking_spend: float
     transaction_count: int
     linked_account_count: int
+    total_income: float = 0.0
+    previous_period_income: float = 0.0
+    income_delta_percent: float | None = None
+    income_count: int = 0
+    net_cash_flow: float = 0.0
+    savings_rate: float | None = None
     by_category: list[CategorySummaryItem]
+    by_income_source: list[IncomeSourceSummaryItem] = Field(default_factory=list)
     by_account: list[AccountSummaryItem]
     monthly_trend: list[MonthlyTrendItem]
 

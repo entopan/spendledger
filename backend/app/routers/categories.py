@@ -19,8 +19,8 @@ def list_categories(current_user: CurrentUser = Depends(get_current_user)):
                 c.name,
                 c.color,
                 c.sort_order,
-                COUNT(CASE WHEN t.is_transfer = 0 THEN t.id END) AS tx_count,
-                COALESCE(SUM(CASE WHEN t.is_transfer = 0 THEN t.amount ELSE 0.0 END), 0.0) AS total_spend
+                COUNT(CASE WHEN t.is_transfer = 0 AND t.is_income = 0 THEN t.id END) AS tx_count,
+                COALESCE(SUM(CASE WHEN t.is_transfer = 0 AND t.is_income = 0 THEN t.amount ELSE 0.0 END), 0.0) AS total_spend
             FROM categories c
             LEFT JOIN transactions t
               ON t.category_id = c.id AND t.user_id = c.user_id
@@ -97,8 +97,8 @@ def update_category(
         stats = conn.execute(
             """
             SELECT
-                COUNT(CASE WHEN is_transfer = 0 THEN id END) AS tx_count,
-                COALESCE(SUM(CASE WHEN is_transfer = 0 THEN amount ELSE 0.0 END), 0.0) AS total_spend
+                COUNT(CASE WHEN is_transfer = 0 AND is_income = 0 THEN id END) AS tx_count,
+                COALESCE(SUM(CASE WHEN is_transfer = 0 AND is_income = 0 THEN amount ELSE 0.0 END), 0.0) AS total_spend
             FROM transactions
             WHERE category_id = ? AND user_id = ?
             """,

@@ -119,6 +119,9 @@ CREATE TABLE IF NOT EXISTS transactions (
     transfer_pair_id TEXT,
     transfer_match_type TEXT NOT NULL DEFAULT '',
     transfer_locked INTEGER NOT NULL DEFAULT 0,
+    is_income INTEGER NOT NULL DEFAULT 0,
+    income_source TEXT NOT NULL DEFAULT '',
+    income_locked INTEGER NOT NULL DEFAULT 0,
     CHECK (transfer_pair_id IS NULL OR transfer_pair_id != id),
     UNIQUE (account_id, provider_tx_id),
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
@@ -172,6 +175,7 @@ CREATE INDEX IF NOT EXISTS idx_tx_user_date ON transactions(user_id, date DESC);
 CREATE INDEX IF NOT EXISTS idx_tx_account ON transactions(account_id);
 CREATE INDEX IF NOT EXISTS idx_tx_category ON transactions(category_id);
 CREATE INDEX IF NOT EXISTS idx_tx_user_confidence ON transactions(user_id, category_confidence);
+CREATE INDEX IF NOT EXISTS idx_tx_user_income ON transactions(user_id, is_income, date DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_tx_unique_transfer_pair
     ON transactions(user_id, transfer_pair_id)
     WHERE transfer_pair_id IS NOT NULL;
@@ -194,6 +198,9 @@ TX_MIGRATION_COLUMNS = [
     ("transfer_pair_id", "TEXT"),
     ("transfer_match_type", "TEXT NOT NULL DEFAULT ''"),
     ("transfer_locked", "INTEGER NOT NULL DEFAULT 0"),
+    ("is_income", "INTEGER NOT NULL DEFAULT 0"),
+    ("income_source", "TEXT NOT NULL DEFAULT ''"),
+    ("income_locked", "INTEGER NOT NULL DEFAULT 0"),
 ]
 
 
@@ -607,5 +614,21 @@ def init_db(db_path: str | None = None) -> None:
                 reconcile_transfer_pairs(conn, str(u_row["id"]))
             conn.execute(
                 "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('rigid_transfer_pairing_v1', ?)",
+                (_utc_now_iso(),),
+            )
+
+        # One-time upgrade classification: auto-label existing checking/savings income deposits
+        # while strictly excluding all internal transfers.
+        income_migrated = conn.execute(
+            "SELECT value FROM app_meta WHERE key = 'income_classification_v1'"
+        ).fetchone()
+        if income_migrated is None:
+            from app.services.income import reconcile_income_labels
+
+            user_rows = conn.execute("SELECT id FROM users").fetchall()
+            for u_row in user_rows:
+                reconcile_income_labels(conn, str(u_row["id"]))
+            conn.execute(
+                "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('income_classification_v1', ?)",
                 (_utc_now_iso(),),
             )

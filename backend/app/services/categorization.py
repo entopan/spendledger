@@ -184,6 +184,7 @@ def _find_unverified_same_merchant_siblings(
         WHERE user_id = ?
           AND id != ?
           AND is_transfer = 0
+          AND is_income = 0
           AND category_confidence < 100
         """,
         (user_id, primary_tx_id),

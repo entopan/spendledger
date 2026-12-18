@@ -4,9 +4,11 @@ from datetime import date, timedelta
 from app.models import (
     AccountSummaryItem,
     CategorySummaryItem,
+    IncomeSourceSummaryItem,
     MonthlyTrendItem,
     SummaryResponse,
 )
+from app.services.income import get_income_source_color, get_income_source_label
 
 MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
@@ -93,10 +95,12 @@ def build_summary(
     totals_row = conn.execute(
         f"""
         SELECT
-            COALESCE(SUM(t.amount), 0.0) AS total_spend,
-            COALESCE(SUM(CASE WHEN a.type = 'credit' THEN t.amount ELSE 0.0 END), 0.0) AS credit_spend,
-            COALESCE(SUM(CASE WHEN a.type = 'depository' THEN t.amount ELSE 0.0 END), 0.0) AS checking_spend,
-            COUNT(*) AS tx_count
+            COALESCE(SUM(CASE WHEN t.is_income = 0 THEN t.amount ELSE 0.0 END), 0.0) AS total_spend,
+            COALESCE(SUM(CASE WHEN t.is_income = 0 AND a.type = 'credit' THEN t.amount ELSE 0.0 END), 0.0) AS credit_spend,
+            COALESCE(SUM(CASE WHEN t.is_income = 0 AND a.type = 'depository' THEN t.amount ELSE 0.0 END), 0.0) AS checking_spend,
+            COUNT(CASE WHEN t.is_income = 0 THEN t.id END) AS tx_count,
+            COALESCE(SUM(CASE WHEN t.is_income = 1 THEN -t.amount ELSE 0.0 END), 0.0) AS total_income,
+            COUNT(CASE WHEN t.is_income = 1 THEN t.id END) AS income_count
         FROM transactions t
         JOIN accounts a ON a.id = t.account_id
         WHERE t.user_id = ?
@@ -109,7 +113,9 @@ def build_summary(
 
     prev_row = conn.execute(
         f"""
-        SELECT COALESCE(SUM(t.amount), 0.0) AS prev_spend
+        SELECT
+            COALESCE(SUM(CASE WHEN t.is_income = 0 THEN t.amount ELSE 0.0 END), 0.0) AS prev_spend,
+            COALESCE(SUM(CASE WHEN t.is_income = 1 THEN -t.amount ELSE 0.0 END), 0.0) AS prev_income
         FROM transactions t
         JOIN accounts a ON a.id = t.account_id
         WHERE t.user_id = ?
@@ -125,10 +131,22 @@ def build_summary(
     credit_spend = round(float(totals_row["credit_spend"]), 2)
     checking_spend = round(float(totals_row["checking_spend"]), 2)
     tx_count = int(totals_row["tx_count"])
+    total_income = round(float(totals_row["total_income"]), 2)
+    prev_income = round(float(prev_row["prev_income"]), 2)
+    income_count = int(totals_row["income_count"])
+    net_cash_flow = round(total_income - total_spend, 2)
 
     delta_percent: float | None = None
     if prev_spend > 0:
         delta_percent = round(((total_spend - prev_spend) / prev_spend) * 100.0, 1)
+
+    income_delta_percent: float | None = None
+    if prev_income > 0:
+        income_delta_percent = round(((total_income - prev_income) / prev_income) * 100.0, 1)
+
+    savings_rate: float | None = None
+    if total_income > 0:
+        savings_rate = round(((total_income - total_spend) / total_income) * 100.0, 1)
 
     cat_rows = conn.execute(
         f"""
@@ -144,6 +162,7 @@ def build_summary(
         WHERE t.user_id = ?
           AND c.user_id = t.user_id
           AND t.is_transfer = 0
+          AND t.is_income = 0
           AND t.date >= ? AND t.date <= ?
           {type_clause}
         GROUP BY c.id, c.name, c.color
@@ -168,6 +187,41 @@ def build_summary(
         for r in cat_rows
     ]
 
+    inc_rows = conn.execute(
+        f"""
+        SELECT
+            CASE WHEN t.income_source != '' THEN t.income_source ELSE 'other_income' END AS source,
+            COALESCE(SUM(-t.amount), 0.0) AS total,
+            COUNT(t.id) AS tx_count
+        FROM transactions t
+        JOIN accounts a ON a.id = t.account_id
+        WHERE t.user_id = ?
+          AND t.is_transfer = 0
+          AND t.is_income = 1
+          AND t.date >= ? AND t.date <= ?
+          {type_clause}
+        GROUP BY source
+        HAVING total > 0
+        ORDER BY total DESC
+        """,
+        base_params,
+    ).fetchall()
+
+    positive_inc_total = sum(float(r["total"]) for r in inc_rows)
+    by_income_source = [
+        IncomeSourceSummaryItem(
+            source=r["source"],
+            label=get_income_source_label(r["source"]),
+            color=get_income_source_color(r["source"]),
+            total=round(float(r["total"]), 2),
+            percentage=round((float(r["total"]) / positive_inc_total) * 100.0, 1)
+            if positive_inc_total > 0
+            else 0.0,
+            transaction_count=int(r["tx_count"]),
+        )
+        for r in inc_rows
+    ]
+
     acc_rows = conn.execute(
         f"""
         SELECT
@@ -184,6 +238,7 @@ def build_summary(
         WHERE t.user_id = ?
           AND a.user_id = t.user_id
           AND t.is_transfer = 0
+          AND t.is_income = 0
           AND t.date >= ? AND t.date <= ?
           {type_clause}
         GROUP BY a.id, a.name, a.mask, a.type, i.name
@@ -223,9 +278,10 @@ def build_summary(
         f"""
         SELECT
             substr(t.date, 1, 7) AS ym,
-            COALESCE(SUM(t.amount), 0.0) AS total,
-            COALESCE(SUM(CASE WHEN a.type = 'credit' THEN t.amount ELSE 0.0 END), 0.0) AS credit_total,
-            COALESCE(SUM(CASE WHEN a.type = 'depository' THEN t.amount ELSE 0.0 END), 0.0) AS checking_total
+            COALESCE(SUM(CASE WHEN t.is_income = 0 THEN t.amount ELSE 0.0 END), 0.0) AS total,
+            COALESCE(SUM(CASE WHEN t.is_income = 0 AND a.type = 'credit' THEN t.amount ELSE 0.0 END), 0.0) AS credit_total,
+            COALESCE(SUM(CASE WHEN t.is_income = 0 AND a.type = 'depository' THEN t.amount ELSE 0.0 END), 0.0) AS checking_total,
+            COALESCE(SUM(CASE WHEN t.is_income = 1 THEN -t.amount ELSE 0.0 END), 0.0) AS income_total
         FROM transactions t
         JOIN accounts a ON a.id = t.account_id
         WHERE t.user_id = ?
@@ -249,6 +305,7 @@ def build_summary(
                 total=round(float(row["total"]), 2) if row else 0.0,
                 credit_total=round(float(row["credit_total"]), 2) if row else 0.0,
                 checking_total=round(float(row["checking_total"]), 2) if row else 0.0,
+                income_total=round(float(row["income_total"]), 2) if row else 0.0,
             )
         )
 
@@ -263,7 +320,14 @@ def build_summary(
         checking_spend=checking_spend,
         transaction_count=tx_count,
         linked_account_count=linked_account_count,
+        total_income=total_income,
+        previous_period_income=prev_income,
+        income_delta_percent=income_delta_percent,
+        income_count=income_count,
+        net_cash_flow=net_cash_flow,
+        savings_rate=savings_rate,
         by_category=by_category,
+        by_income_source=by_income_source,
         by_account=by_account,
         monthly_trend=monthly_trend,
     )

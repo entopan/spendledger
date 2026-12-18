@@ -1,3 +1,5 @@
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.database import get_db
@@ -24,6 +26,11 @@ from app.services.categorization import (
     normalize_merchant_key,
     parse_rejected_ids,
     recover_last_swipe,
+)
+from app.services.income import (
+    get_income_source_label,
+    reconcile_income_labels,
+    set_manual_income_label,
 )
 from app.services.transfers import (
     TransferPairConflictError,
@@ -75,6 +82,9 @@ def _row_to_tx(r) -> TransactionOut:
             institution_name=r["partner_institution_name"],
         )
 
+    is_income = bool(r["is_income"]) and not bool(r["is_transfer"])
+    income_source = (r["income_source"] or "") if is_income else ""
+
     return TransactionOut(
         id=r["id"],
         account_id=r["account_id"],
@@ -102,6 +112,10 @@ def _row_to_tx(r) -> TransactionOut:
         transfer_match_type=r["transfer_match_type"] or "",
         transfer_locked=bool(r["transfer_locked"]),
         transfer_partner=partner,
+        is_income=is_income,
+        income_source=income_source,
+        income_source_label=get_income_source_label(income_source) if is_income else "",
+        income_locked=bool(r["income_locked"]),
     )
 
 
@@ -110,7 +124,7 @@ def _count_unverified_by_merchant(conn, user_id: str) -> dict[str, int]:
         """
         SELECT merchant_name
         FROM transactions
-        WHERE user_id = ? AND is_transfer = 0 AND category_confidence < 100
+        WHERE user_id = ? AND is_transfer = 0 AND is_income = 0 AND category_confidence < 100
         """,
         (user_id,),
     ).fetchall()
@@ -147,7 +161,7 @@ def get_review_queue(
     limit: int = Query(default=30, ge=1, le=100),
     current_user: CurrentUser = Depends(get_current_user),
 ):
-    """Return this user's unverified transactions (< 100 confidence) ordered for swipe review."""
+    """Return this user's unverified expense transactions (< 100 confidence) ordered for swipe review."""
     with get_db() as conn:
         all_cats = conn.execute(
             """
@@ -163,7 +177,7 @@ def get_review_queue(
             """
             SELECT COUNT(*) AS cnt
             FROM transactions
-            WHERE user_id = ? AND is_transfer = 0 AND category_confidence <= ?
+            WHERE user_id = ? AND is_transfer = 0 AND is_income = 0 AND category_confidence <= ?
             """,
             (current_user.id, max_confidence),
         ).fetchone()["cnt"]
@@ -173,6 +187,7 @@ def get_review_queue(
             {TX_JOIN_SELECT}
             WHERE t.user_id = ?
               AND t.is_transfer = 0
+              AND t.is_income = 0
               AND t.category_confidence <= ?
             ORDER BY
                 CASE WHEN t.last_reviewed_at IS NOT NULL THEN 0 ELSE 1 END ASC,
@@ -228,7 +243,7 @@ def recover_swipe(current_user: CurrentUser = Depends(get_current_user)):
             """
             SELECT COUNT(*) AS cnt
             FROM transactions
-            WHERE user_id = ? AND is_transfer = 0 AND category_confidence < 100
+            WHERE user_id = ? AND is_transfer = 0 AND is_income = 0 AND category_confidence < 100
             """,
             (current_user.id,),
         ).fetchone()["cnt"]
@@ -289,7 +304,7 @@ def swipe_transaction(
             """
             SELECT COUNT(*) AS cnt
             FROM transactions
-            WHERE user_id = ? AND is_transfer = 0 AND category_confidence < 100
+            WHERE user_id = ? AND is_transfer = 0 AND is_income = 0 AND category_confidence < 100
             """,
             (current_user.id,),
         ).fetchone()["cnt"]
@@ -313,6 +328,8 @@ def swipe_transaction(
 
 @router.get("", response_model=TransactionListResponse)
 def list_transactions(
+    tx_type: Literal["expenses", "income", "all"] = Query(default="expenses"),
+    income_source: str | None = Query(default=None),
     account_type: str | None = Query(default=None, pattern="^(credit|depository)$"),
     account_id: str | None = None,
     category_id: str | None = None,
@@ -328,15 +345,32 @@ def list_transactions(
     conditions: list[str] = ["t.user_id = ?"]
     params: list[object] = [current_user.id]
 
-    if not include_transfers:
+    if tx_type == "income":
+        # Internal transfers are ALWAYS excluded from income.
         conditions.append("t.is_transfer = 0")
+        conditions.append("t.is_income = 1")
+        if income_source and income_source.strip():
+            conditions.append("t.income_source = ?")
+            params.append(income_source.strip().lower())
+    elif tx_type == "expenses":
+        conditions.append("t.is_income = 0")
+        if not include_transfers:
+            conditions.append("t.is_transfer = 0")
+    else:
+        # tx_type == "all"
+        if not include_transfers:
+            conditions.append("t.is_transfer = 0")
+        if income_source and income_source.strip():
+            conditions.append("t.income_source = ?")
+            params.append(income_source.strip().lower())
+
     if account_type:
         conditions.append("a.type = ?")
         params.append(account_type)
     if account_id:
         conditions.append("t.account_id = ?")
         params.append(account_id)
-    if category_id:
+    if category_id and tx_type != "income":
         conditions.append("t.category_id = ?")
         params.append(category_id)
     if payment_channel:
@@ -372,7 +406,8 @@ def list_transactions(
             f"""
             SELECT
                 COUNT(*) AS cnt,
-                COALESCE(SUM(CASE WHEN t.is_transfer = 0 THEN t.amount ELSE 0.0 END), 0.0) AS total_spend
+                COALESCE(SUM(CASE WHEN t.is_transfer = 0 AND t.is_income = 0 THEN t.amount ELSE 0.0 END), 0.0) AS total_spend,
+                COALESCE(SUM(CASE WHEN t.is_transfer = 0 AND t.is_income = 1 THEN -t.amount ELSE 0.0 END), 0.0) AS total_income
             FROM transactions t
             JOIN accounts a ON a.id = t.account_id
             {where_sql}
@@ -388,6 +423,7 @@ def list_transactions(
         items=[_row_to_tx(r) for r in rows],
         total_count=total_count,
         total_spend=round(float(agg["total_spend"]), 2),
+        total_income=round(float(agg["total_income"]), 2),
         has_more=has_more,
         next_offset=loaded_end if has_more else None,
     )
@@ -395,9 +431,10 @@ def list_transactions(
 
 @router.post("/reconcile-transfers", response_model=ReconcileTransfersResponse)
 def reconcile_transfers_endpoint(current_user: CurrentUser = Depends(get_current_user)):
-    """Re-run rigid paired transfer reconciliation across all unlocked transactions."""
+    """Re-run rigid paired transfer reconciliation and income classification."""
     with get_db() as conn:
         counts = reconcile_transfer_pairs(conn, current_user.id)
+        reconcile_income_labels(conn, current_user.id)
     return ReconcileTransfersResponse(**counts)
 
 
@@ -456,6 +493,7 @@ def unpair_transaction_endpoint(
     with get_db() as conn:
         try:
             unpair_transaction(conn, current_user.id, tx_id, lock=True)
+            reconcile_income_labels(conn, current_user.id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -472,6 +510,12 @@ def update_transaction(
     payload: TransactionUpdate,
     current_user: CurrentUser = Depends(get_current_user),
 ):
+    if payload.is_transfer is True and payload.is_income is True:
+        raise HTTPException(
+            status_code=400,
+            detail="A transaction cannot be both an internal transfer and income.",
+        )
+
     with get_db() as conn:
         existing = conn.execute(
             "SELECT id FROM transactions WHERE id = ? AND user_id = ?",
@@ -508,6 +552,29 @@ def update_transaction(
 
         if payload.is_transfer is not None:
             set_manual_transfer_flag(conn, current_user.id, tx_id, payload.is_transfer)
+
+        if payload.is_income is not None:
+            try:
+                set_manual_income_label(
+                    conn,
+                    current_user.id,
+                    tx_id,
+                    is_income=payload.is_income,
+                    income_source=payload.income_source,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        elif payload.income_source is not None and payload.is_transfer is not True:
+            try:
+                set_manual_income_label(
+                    conn,
+                    current_user.id,
+                    tx_id,
+                    is_income=True,
+                    income_source=payload.income_source,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         row = conn.execute(
             f"{TX_JOIN_SELECT} WHERE t.id = ? AND t.user_id = ?",

@@ -21,6 +21,7 @@ import type {
   SyncResult,
   Transaction,
   TransactionListResponse,
+  TransactionViewType,
   TransferCandidate,
 } from '../types/finance';
 
@@ -168,6 +169,8 @@ export const api = {
   },
 
   getTransactions: (filters: {
+    tx_type?: TransactionViewType;
+    income_source?: string;
     account_type?: AccountType;
     account_id?: string;
     category_id?: string;
@@ -180,6 +183,8 @@ export const api = {
     offset?: number;
   }) => {
     const params = new URLSearchParams();
+    if (filters.tx_type) params.set('tx_type', filters.tx_type);
+    if (filters.income_source) params.set('income_source', filters.income_source);
     if (filters.account_type) params.set('account_type', filters.account_type);
     if (filters.account_id) params.set('account_id', filters.account_id);
     if (filters.category_id) params.set('category_id', filters.category_id);
@@ -222,6 +227,8 @@ export const api = {
       category_id?: string;
       user_note?: string;
       is_transfer?: boolean;
+      is_income?: boolean;
+      income_source?: string;
       merchant_name?: string;
     }
   ) =>
@@ -286,6 +293,11 @@ export function formatCurrency(amount: number): string {
     maximumFractionDigits: 2,
   }).format(abs);
   return amount < 0 ? `-${formatted}` : formatted;
+}
+
+export function formatSignedCurrency(amount: number): string {
+  if (amount > 0) return `+${formatCurrency(amount)}`;
+  return formatCurrency(amount);
 }
 
 export function formatShortDate(isoDate: string): string {

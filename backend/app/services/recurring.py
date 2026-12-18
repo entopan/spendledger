@@ -539,6 +539,7 @@ def build_recurring_summary(
         JOIN institutions i ON i.id = a.institution_id AND i.user_id = t.user_id
         WHERE t.user_id = ?
           AND t.is_transfer = 0
+          AND t.is_income = 0
           AND t.amount > 0
         ORDER BY t.date ASC, t.id ASC
         """,

@@ -10,6 +10,7 @@ from app.providers.mock_plaid import MockPlaidProvider
 from app.providers.plaid_live import PlaidAPIError, PlaidLiveProvider
 from app.security import decrypt_secret, encrypt_secret
 from app.services.categorization import compute_initial_confidence, normalize_merchant_key
+from app.services.income import reconcile_income_labels
 from app.services.transfers import reconcile_transfer_pairs
 
 KEYWORD_RULES: list[tuple[tuple[str, ...], str]] = [
@@ -245,6 +246,8 @@ def _apply_sync_batch(
 
     # Rigid 1-to-1 transfer & same-card perk/refund pairing across all user accounts.
     reconcile_transfer_pairs(conn, user_id)
+    # Auto-classify unpaired checking/savings income deposits (excluding all transfers).
+    reconcile_income_labels(conn, user_id)
 
     synced_at = _utc_now_iso()
     conn.execute(
@@ -506,4 +509,5 @@ def unlink_institution_record(
     )
     # Clear any orphaned transfer halves whose partner belonged to the unlinked institution.
     reconcile_transfer_pairs(conn, user_id)
+    reconcile_income_labels(conn, user_id)
     return True

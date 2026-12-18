@@ -658,7 +658,7 @@ def reconcile_transfer_pairs(conn: sqlite3.Connection, user_id: str) -> dict[str
         )
         counts["cleared"] += 1
 
-    # Phase B: Write new or updated symmetric 1-to-1 pairs.
+    # Phase B: Write new or updated symmetric 1-to-1 pairs (always excluded from income).
     for node in nodes:
         pair_info = matched.get(node.id)
         if pair_info is None:
@@ -674,7 +674,9 @@ def reconcile_transfer_pairs(conn: sqlite3.Connection, user_id: str) -> dict[str
                 UPDATE transactions
                 SET is_transfer = 1,
                     transfer_pair_id = ?,
-                    transfer_match_type = ?
+                    transfer_match_type = ?,
+                    is_income = 0,
+                    income_source = ''
                 WHERE id = ? AND user_id = ?
                 """,
                 (partner_id, match_type, node.id, user_id),
@@ -722,7 +724,7 @@ def pair_transactions_manually(
         conn.execute(
             """
             UPDATE transactions
-            SET is_transfer = 1, transfer_locked = 1
+            SET is_transfer = 1, transfer_locked = 1, is_income = 0, income_source = ''
             WHERE user_id = ? AND id IN (?, ?)
             """,
             (user_id, tx_id, partner_tx_id),
@@ -759,7 +761,9 @@ def pair_transactions_manually(
         SET is_transfer = 1,
             transfer_pair_id = ?,
             transfer_match_type = 'manual',
-            transfer_locked = 1
+            transfer_locked = 1,
+            is_income = 0,
+            income_source = ''
         WHERE id = ? AND user_id = ?
         """,
         (partner_tx_id, tx_id, user_id),
@@ -770,7 +774,9 @@ def pair_transactions_manually(
         SET is_transfer = 1,
             transfer_pair_id = ?,
             transfer_match_type = 'manual',
-            transfer_locked = 1
+            transfer_locked = 1,
+            is_income = 0,
+            income_source = ''
         WHERE id = ? AND user_id = ?
         """,
         (tx_id, partner_tx_id, user_id),
@@ -844,11 +850,11 @@ def set_manual_transfer_flag(
         raise KeyError("Transaction not found.")
 
     if row["transfer_pair_id"]:
-        # Lock BOTH halves symmetrically so neither half can ever be re-paired with a third row.
+        # Lock BOTH halves symmetrically and exclude both from income.
         conn.execute(
             """
             UPDATE transactions
-            SET is_transfer = 1, transfer_locked = 1
+            SET is_transfer = 1, transfer_locked = 1, is_income = 0, income_source = ''
             WHERE user_id = ? AND id IN (?, ?)
             """,
             (user_id, tx_id, row["transfer_pair_id"]),
@@ -860,7 +866,9 @@ def set_manual_transfer_flag(
             SET is_transfer = 1,
                 transfer_pair_id = NULL,
                 transfer_match_type = 'manual',
-                transfer_locked = 1
+                transfer_locked = 1,
+                is_income = 0,
+                income_source = ''
             WHERE id = ? AND user_id = ?
             """,
             (tx_id, user_id),
