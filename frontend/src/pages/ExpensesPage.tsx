@@ -33,7 +33,7 @@ interface ExpensesPageProps {
   refreshKey: number;
   syncing?: boolean;
   onClearExternalFilters: () => void;
-  onDataMutated: () => void;
+  onDataMutated: (updated?: Transaction) => void;
   onOpenLinkModal: () => void;
 }
 
@@ -43,16 +43,16 @@ type DatePresetKey =
   | 'all'
   | 'this_month'
   | 'last_month'
-  | 'last_30_days'
   | 'last_3_months'
   | 'ytd'
   | 'custom';
+
+type SortOptionKey = 'date:desc' | 'date:asc' | 'amount:desc' | 'amount:asc';
 
 const DATE_PRESETS: { key: Exclude<DatePresetKey, 'custom'>; label: string }[] = [
   { key: 'all', label: 'All Time' },
   { key: 'this_month', label: 'This Month' },
   { key: 'last_month', label: 'Last Month' },
-  { key: 'last_30_days', label: '30 Days' },
   { key: 'last_3_months', label: '3 Months' },
   { key: 'ytd', label: 'YTD' },
 ];
@@ -74,7 +74,6 @@ function resolveDatePreset(preset: Exclude<DatePresetKey, 'custom'>): {
   const today = new Date();
   const y = today.getFullYear();
   const m = today.getMonth();
-  const day = today.getDate();
 
   if (preset === 'this_month') {
     return { start: formatLocalIsoDate(new Date(y, m, 1)), end: formatLocalIsoDate(today) };
@@ -83,12 +82,6 @@ function resolveDatePreset(preset: Exclude<DatePresetKey, 'custom'>): {
     return {
       start: formatLocalIsoDate(new Date(y, m - 1, 1)),
       end: formatLocalIsoDate(new Date(y, m, 0)),
-    };
-  }
-  if (preset === 'last_30_days') {
-    return {
-      start: formatLocalIsoDate(new Date(y, m, day - 29)),
-      end: formatLocalIsoDate(today),
     };
   }
   if (preset === 'last_3_months') {
@@ -159,6 +152,9 @@ export function ExpensesPage({
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [customPickerOpen, setCustomPickerOpen] = useState(false);
+  const [sortOption, setSortOption] = useState<SortOptionKey>('date:desc');
+
+  const [sortBy, sortDir] = sortOption.split(':') as ['date' | 'amount', 'desc' | 'asc'];
 
   const [items, setItems] = useState<Transaction[]>([]);
   const [totalCount, setTotalCount] = useState(0);
@@ -227,6 +223,8 @@ export function ExpensesPage({
       include_transfers: viewType === 'income' ? false : includeTransfers,
       start_date: startDate || undefined,
       end_date: endDate || undefined,
+      sort_by: sortBy,
+      sort_dir: sortDir,
     }),
     [
       viewType,
@@ -239,6 +237,8 @@ export function ExpensesPage({
       includeTransfers,
       startDate,
       endDate,
+      sortBy,
+      sortDir,
     ]
   );
 
@@ -409,6 +409,7 @@ export function ExpensesPage({
     incomeSource !== '' ||
     channel !== '' ||
     search.trim() !== '' ||
+    sortOption !== 'date:desc' ||
     hasDateFilter;
 
   const clearFilters = () => {
@@ -419,6 +420,7 @@ export function ExpensesPage({
     setChannel('');
     setSearch('');
     setDebouncedSearch('');
+    setSortOption('date:desc');
     clearDates();
     onClearExternalFilters();
   };
@@ -722,6 +724,19 @@ export function ExpensesPage({
           <option value="ach">ACH</option>
         </select>
 
+        <select
+          id="expenses-sort-select"
+          className="select"
+          aria-label="Sort transactions"
+          value={sortOption}
+          onChange={(e) => setSortOption(e.target.value as SortOptionKey)}
+        >
+          <option value="date:desc">Sort: Date (Newest)</option>
+          <option value="date:asc">Sort: Date (Oldest)</option>
+          <option value="amount:desc">Sort: Amount (High → Low)</option>
+          <option value="amount:asc">Sort: Amount (Low → High)</option>
+        </select>
+
         {viewType !== 'income' && (
           <label className="toggle-label">
             <input
@@ -805,7 +820,7 @@ export function ExpensesPage({
         <div className="card" style={{ padding: 36, textAlign: 'center', color: 'var(--ink-muted)' }}>
           {viewType === 'income' ? 'Loading income…' : 'Loading expenses…'}
         </div>
-      ) : groupedByDate.length === 0 ? (
+      ) : items.length === 0 ? (
         <div className="card" style={{ padding: 36, textAlign: 'center', color: 'var(--ink-muted)' }}>
           {loadError ? (
             <div className="load-more-error">
@@ -826,11 +841,13 @@ export function ExpensesPage({
         </div>
       ) : (
         <>
-          {groupedByDate.map(([txDate, txs]) => (
-            <div key={txDate} className="date-group">
-              <div className="date-group-header">{formatFullDateHeader(txDate)}</div>
+          {sortBy === 'amount' ? (
+            <div className="date-group">
+              <div className="date-group-header">
+                {sortDir === 'desc' ? 'Highest to Lowest Amount' : 'Lowest to Highest Amount'}
+              </div>
               <div className="tx-list-card">
-                {txs.map((tx) => {
+                {items.map((tx) => {
                   const isIncomeRow = Boolean(tx.is_income && !tx.is_transfer);
                   const avatarColor = isIncomeRow
                     ? INCOME_SOURCE_COLOR_MAP[tx.income_source || ''] ?? '#34C759'
@@ -880,6 +897,8 @@ export function ExpensesPage({
                             )}
                           </div>
                           <div className="tx-meta">
+                            <span className="tabular">{formatShortDate(tx.date)}</span>
+                            <span>•</span>
                             <span>
                               {tx.account_name} ••{tx.account_mask}
                             </span>
@@ -950,7 +969,133 @@ export function ExpensesPage({
                 })}
               </div>
             </div>
-          ))}
+          ) : (
+            groupedByDate.map(([txDate, txs]) => (
+              <div key={txDate} className="date-group">
+                <div className="date-group-header">{formatFullDateHeader(txDate)}</div>
+                <div className="tx-list-card">
+                  {txs.map((tx) => {
+                    const isIncomeRow = Boolean(tx.is_income && !tx.is_transfer);
+                    const avatarColor = isIncomeRow
+                      ? INCOME_SOURCE_COLOR_MAP[tx.income_source || ''] ?? '#34C759'
+                      : tx.category_color;
+                    return (
+                      <button
+                        key={tx.id}
+                        id={`tx-row-${tx.id}`}
+                        type="button"
+                        className="tx-row"
+                        onClick={() => setEditingTx(tx)}
+                      >
+                        <div className="tx-left">
+                          <MerchantAvatar
+                            name={tx.merchant_name}
+                            color={avatarColor}
+                            muted={tx.is_transfer}
+                          />
+                          <div className="tx-main">
+                            <div className="tx-merchant">
+                              <span>{tx.merchant_name}</span>
+                              {tx.is_pending && <span className="pill pill-pending">Pending</span>}
+                              {isIncomeRow && (
+                                <span className="pill pill-income">
+                                  <TrendingUp size={11} />
+                                  <span>Income</span>
+                                </span>
+                              )}
+                              {tx.is_transfer && (
+                                <span
+                                  className={`pill ${
+                                    tx.transfer_partner ? 'pill-paired' : 'pill-transfer'
+                                  }`}
+                                >
+                                  {tx.transfer_partner && <Link2 size={11} />}
+                                  <span>
+                                    {tx.transfer_match_type === 'same_card_offset' ||
+                                    tx.transfer_match_type === 'same_account_offset'
+                                      ? 'Paired Offset'
+                                      : tx.transfer_match_type === 'cross_account'
+                                        ? 'Paired Transfer'
+                                        : tx.transfer_partner
+                                          ? 'Paired'
+                                          : 'Transfer'}
+                                  </span>
+                                </span>
+                              )}
+                            </div>
+                            <div className="tx-meta">
+                              <span>
+                                {tx.account_name} ••{tx.account_mask}
+                              </span>
+                              {isIncomeRow ? (
+                                <span className="pill pill-income-source">
+                                  {tx.income_source_label || 'Other Income'}
+                                </span>
+                              ) : (
+                                <>
+                                  <span className="pill pill-category">{tx.category_name}</span>
+                                  {!tx.is_transfer && (
+                                    <span
+                                      className={`pill tabular ${
+                                        tx.category_confidence === 100
+                                          ? 'pill-verified'
+                                          : tx.category_confidence < 50
+                                            ? 'pill-pending'
+                                            : 'pill-transfer'
+                                      }`}
+                                      title={`Bank code: ${tx.bank_category_code || 'N/A'} (${tx.bank_category_label || 'None'})`}
+                                    >
+                                      {tx.category_confidence === 100
+                                        ? '100% ✓'
+                                        : `${tx.category_confidence}%`}
+                                    </span>
+                                  )}
+                                </>
+                              )}
+                              {tx.payment_channel !== 'card' && (
+                                <span className="pill pill-channel">
+                                  {CHANNEL_LABELS[tx.payment_channel] ?? tx.payment_channel}
+                                </span>
+                              )}
+                            </div>
+                            {tx.transfer_partner && (
+                              <div className="tx-pair-hint">
+                                <Link2 size={11} />
+                                <span>
+                                  Paired with {tx.transfer_partner.merchant_name} (
+                                  {formatCurrency(tx.transfer_partner.amount)} ·{' '}
+                                  {formatShortDate(tx.transfer_partner.date)})
+                                </span>
+                              </div>
+                            )}
+                            {tx.user_note && <div className="tx-note">{tx.user_note}</div>}
+                          </div>
+                        </div>
+
+                        <div className="tx-right">
+                          <div
+                            className={`tx-amount tabular ${
+                              tx.is_transfer
+                                ? 'transfer'
+                                : isIncomeRow
+                                  ? 'income-pos'
+                                  : tx.amount < 0
+                                    ? 'credit-offset'
+                                    : ''
+                            }`}
+                          >
+                            {isIncomeRow
+                              ? `+${formatCurrency(Math.abs(tx.amount))}`
+                              : formatCurrency(tx.amount)}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))
+          )}
 
           {/* Infinite Scroll Sentinel & Status Footer */}
           <div ref={sentinelRef} className="load-more-footer" aria-live="polite">
@@ -992,7 +1137,7 @@ export function ExpensesPage({
         transaction={editingTx}
         categories={categories}
         onClose={() => setEditingTx(null)}
-        onSaved={() => onDataMutated()}
+        onSaved={(updated) => onDataMutated(updated)}
       />
     </section>
   );

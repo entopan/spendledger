@@ -246,10 +246,17 @@ class TransactionOut(BaseModel):
     income_source: str = ""
     income_source_label: str = ""
     income_locked: bool = False
+    updated_same_merchant_count: int = 0
+
+
+class SameMerchantCountOut(BaseModel):
+    merchant_name: str
+    other_expense_count: int
 
 
 class TransactionUpdate(BaseModel):
     category_id: str | None = None
+    apply_category_to_same_merchant: bool = False
     user_note: str | None = Field(default=None, max_length=240)
     is_transfer: bool | None = None
     is_income: bool | None = None

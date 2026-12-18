@@ -53,6 +53,8 @@ export function TransactionSheet({
   const [isTransfer, setIsTransfer] = useState(false);
   const [isIncome, setIsIncome] = useState(false);
   const [incomeSource, setIncomeSource] = useState('other_income');
+  const [applyToSameMerchant, setApplyToSameMerchant] = useState(false);
+  const [sameMerchantOtherCount, setSameMerchantOtherCount] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const [pairBusy, setPairBusy] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -69,9 +71,24 @@ export function TransactionSheet({
     setIsTransfer(transaction.is_transfer);
     setIsIncome(Boolean(transaction.is_income && !transaction.is_transfer));
     setIncomeSource(transaction.income_source || 'other_income');
+    setApplyToSameMerchant(false);
+    setSameMerchantOtherCount(null);
     setPickerOpen(false);
     setCandidates([]);
     setError(null);
+
+    let cancelled = false;
+    api
+      .getSameMerchantCount(transaction.id)
+      .then((res) => {
+        if (!cancelled) setSameMerchantOtherCount(res.other_expense_count);
+      })
+      .catch(() => {
+        if (!cancelled) setSameMerchantOtherCount(0);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [transaction]);
 
   if (!activeTx) return null;
@@ -137,6 +154,7 @@ export function TransactionSheet({
     if (checked) {
       // Mutual exclusion: income cannot simultaneously be an internal transfer.
       setIsTransfer(false);
+      setApplyToSameMerchant(false);
     }
   };
 
@@ -156,6 +174,7 @@ export function TransactionSheet({
       const payload: {
         merchant_name: string;
         category_id?: string;
+        apply_category_to_same_merchant?: boolean;
         user_note: string;
         is_transfer?: boolean;
         is_income?: boolean;
@@ -166,6 +185,9 @@ export function TransactionSheet({
       };
       if (!isIncome) {
         payload.category_id = categoryId;
+        if (applyToSameMerchant) {
+          payload.apply_category_to_same_merchant = true;
+        }
       }
       if (isTransfer !== activeTx.is_transfer) {
         payload.is_transfer = isTransfer;
@@ -475,6 +497,45 @@ export function TransactionSheet({
                   </option>
                 ))}
               </select>
+
+              <div
+                className={`same-merchant-cat-box ${
+                  applyToSameMerchant || categoryId !== activeTx.category_id ? 'highlighted' : ''
+                }`}
+              >
+                <label className="toggle-label" style={{ width: '100%' }}>
+                  <input
+                    id="tx-apply-same-merchant-checkbox"
+                    type="checkbox"
+                    checked={applyToSameMerchant}
+                    onChange={(e) => setApplyToSameMerchant(e.target.checked)}
+                  />
+                  <span>
+                    {sameMerchantOtherCount !== null && sameMerchantOtherCount > 0 ? (
+                      <>
+                        Also change{' '}
+                        <strong>
+                          all {sameMerchantOtherCount} other "{activeTx.merchant_name}"{' '}
+                          {sameMerchantOtherCount === 1 ? 'expense' : 'expenses'}
+                        </strong>{' '}
+                        to{' '}
+                        <strong>
+                          {categories.find((c) => c.id === categoryId)?.name ?? 'this category'}
+                        </strong>{' '}
+                        (and future syncs)
+                      </>
+                    ) : (
+                      <>
+                        Also apply{' '}
+                        <strong>
+                          {categories.find((c) => c.id === categoryId)?.name ?? 'this category'}
+                        </strong>{' '}
+                        to all other & future "{activeTx.merchant_name}" expenses
+                      </>
+                    )}
+                  </span>
+                </label>
+              </div>
             </div>
           )}
 

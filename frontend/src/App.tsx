@@ -503,9 +503,16 @@ export default function App() {
               setDrillSearch('');
               setDrillIncomeSource('');
             }}
-            onDataMutated={() => {
+            onDataMutated={(updated) => {
               bumpRefresh();
-              showToast('Transaction updated.');
+              if (updated && (updated.updated_same_merchant_count ?? 0) > 0) {
+                const totalChanged = (updated.updated_same_merchant_count ?? 0) + 1;
+                showToast(
+                  `Updated all ${totalChanged} "${updated.merchant_name}" expenses to "${updated.category_name}".`
+                );
+              } else {
+                showToast('Transaction updated.');
+              }
             }}
             onOpenLinkModal={openNewLinkModal}
           />

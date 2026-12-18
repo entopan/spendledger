@@ -15,12 +15,15 @@ import type {
   RecoverSwipeResponse,
   RecurringSummaryResponse,
   ReviewQueueResponse,
+  SameMerchantCount,
   SummaryResponse,
   SwipeDirection,
   SwipeResponse,
   SyncResult,
   Transaction,
   TransactionListResponse,
+  TransactionSortBy,
+  TransactionSortDir,
   TransactionViewType,
   TransferCandidate,
 } from '../types/finance';
@@ -179,6 +182,8 @@ export const api = {
     include_transfers?: boolean;
     start_date?: string;
     end_date?: string;
+    sort_by?: TransactionSortBy;
+    sort_dir?: TransactionSortDir;
     limit?: number;
     offset?: number;
   }) => {
@@ -193,6 +198,8 @@ export const api = {
     if (filters.include_transfers) params.set('include_transfers', 'true');
     if (filters.start_date) params.set('start_date', filters.start_date);
     if (filters.end_date) params.set('end_date', filters.end_date);
+    if (filters.sort_by) params.set('sort_by', filters.sort_by);
+    if (filters.sort_dir) params.set('sort_dir', filters.sort_dir);
     if (filters.limit !== undefined) params.set('limit', String(filters.limit));
     if (filters.offset !== undefined) params.set('offset', String(filters.offset));
     return request<TransactionListResponse>(`/api/transactions?${params.toString()}`);
@@ -225,6 +232,7 @@ export const api = {
     txId: string,
     payload: {
       category_id?: string;
+      apply_category_to_same_merchant?: boolean;
       user_note?: string;
       is_transfer?: boolean;
       is_income?: boolean;
@@ -236,6 +244,9 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(payload),
     }),
+
+  getSameMerchantCount: (txId: string) =>
+    request<SameMerchantCount>(`/api/transactions/${txId}/same-merchant-count`),
 
   getPairCandidates: (txId: string, limit = 15) =>
     request<TransferCandidate[]>(

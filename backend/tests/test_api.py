@@ -2221,6 +2221,183 @@ def test_income_auto_detection_transfer_exclusion_manual_overrides_and_summary(
     assert re_pair.json()["income_source"] == ""
 
 
+def test_edit_category_apply_to_all_same_merchant_expenses(client: TestClient):
+    """Verify checkbox to apply a category change to all other expenses from the same merchant + future syncs."""
+    with get_db() as conn:
+        cat_groc = conn.execute(
+            "SELECT id FROM categories WHERE user_id = 'usr_owner' AND name = 'Groceries'"
+        ).fetchone()["id"]
+        cat_shop = conn.execute(
+            "SELECT id FROM categories WHERE user_id = 'usr_owner' AND name = 'Shopping'"
+        ).fetchone()["id"]
+        cat_home = conn.execute(
+            "SELECT id FROM categories WHERE user_id = 'usr_owner' AND name = 'Home'"
+        ).fetchone()["id"]
+
+        conn.execute(
+            """
+            INSERT INTO institutions (
+                id, user_id, provider_item_id, provider_institution_id, name,
+                provider_type, status, created_at
+            )
+            VALUES ('inst_m', 'usr_owner', 'item_m', 'ins_m', 'Chase', 'plaid', 'connected', '2026-01-01T00:00:00Z')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO accounts (
+                id, user_id, institution_id, provider_account_id, name, mask, type, subtype, current_balance
+            )
+            VALUES ('acc_m', 'usr_owner', 'inst_m', 'pa_m', 'Sapphire', '5555', 'credit', 'credit card', 500.0)
+            """
+        )
+
+        # 3 expenses from Costco (with mixed case/spaces & both <100 and ==100 confidence),
+        # 1 from another merchant, 1 transfer from Costco (must be untouched), and 1 income (must be untouched).
+        tx_rows = [
+            ("tx_c1", "2026-12-01", "Costco Wholesale", 120.00, cat_shop, 48, 0, 0),
+            ("tx_c2", "2026-12-05", "costco   wholesale", 95.50, cat_home, 100, 0, 0),
+            ("tx_c3", "2026-12-09", "Costco Wholesale", 64.25, cat_shop, 60, 0, 0),
+            ("tx_other_m", "2026-12-06", "Target", 45.00, cat_shop, 50, 0, 0),
+            ("tx_c_tr", "2026-12-07", "Costco Wholesale", 80.00, cat_shop, 90, 1, 0),
+            ("tx_c_inc", "2026-12-08", "Costco Wholesale", -50.00, cat_shop, 90, 0, 1),
+        ]
+        for tid, dt, merch, amt, cid, conf, is_tr, is_inc in tx_rows:
+            conn.execute(
+                """
+                INSERT INTO transactions (
+                    id, user_id, account_id, provider_tx_id, date, posted_date,
+                    merchant_name, raw_description, amount, payment_channel,
+                    category_id, category_confidence, is_pending, is_transfer, is_income
+                )
+                VALUES (?, 'usr_owner', 'acc_m', ?, ?, ?, ?, ?, ?, 'card', ?, ?, 0, ?, ?)
+                """,
+                (tid, f"p_{tid}", dt, dt, merch, merch.upper(), amt, cid, conf, is_tr, is_inc),
+            )
+
+    # 1. Check same-merchant count endpoint -> exactly 2 other non-transfer, non-income Costco expenses
+    cnt_res = client.get("/api/transactions/tx_c1/same-merchant-count")
+    assert cnt_res.status_code == 200
+    assert cnt_res.json() == {"merchant_name": "Costco Wholesale", "other_expense_count": 2}
+
+    # 2. Without checkbox (default False) -> ONLY tx_c1 changes
+    single_res = client.patch("/api/transactions/tx_c1", json={"category_id": cat_home})
+    assert single_res.status_code == 200
+    assert single_res.json()["category_id"] == cat_home
+    assert single_res.json()["updated_same_merchant_count"] == 0
+    by_id_mid = {
+        t["id"]: t for t in client.get("/api/transactions?tx_type=all&include_transfers=true&limit=100").json()["items"]
+    }
+    assert by_id_mid["tx_c3"]["category_id"] == cat_shop
+
+    # 3. With apply_category_to_same_merchant=True -> ALL 3 Costco expenses update to Groceries @ 100%,
+    #    including previously-100%-confidence tx_c2! Target, transfer, and income rows remain untouched.
+    bulk_res = client.patch(
+        "/api/transactions/tx_c1",
+        json={"category_id": cat_groc, "apply_category_to_same_merchant": True},
+    )
+    assert bulk_res.status_code == 200
+    assert bulk_res.json()["category_id"] == cat_groc
+    assert bulk_res.json()["updated_same_merchant_count"] == 2
+
+    by_id = {
+        t["id"]: t for t in client.get("/api/transactions?tx_type=all&include_transfers=true&limit=100").json()["items"]
+    }
+    for cid_tx in ("tx_c1", "tx_c2", "tx_c3"):
+        assert by_id[cid_tx]["category_id"] == cat_groc
+        assert by_id[cid_tx]["category_confidence"] == 100
+    assert by_id["tx_other_m"]["category_id"] == cat_shop
+    assert by_id["tx_c_tr"]["category_id"] == cat_shop
+    assert by_id["tx_c_inc"]["category_id"] == cat_shop
+
+    # 4. Merchant rule saved so future synced Costco transactions arrive in Groceries @ 100%
+    with get_db() as conn:
+        rule = conn.execute(
+            "SELECT category_id FROM merchant_rules WHERE user_id = 'usr_owner' AND merchant_key = 'costco wholesale'"
+        ).fetchone()
+    assert rule is not None
+    assert rule["category_id"] == cat_groc
+
+
+def test_transactions_sorting_by_date_and_amount(client: TestClient):
+    """Verify GET /api/transactions sorting by date and amount (asc/desc) across expenses, income, and pagination."""
+    with get_db() as conn:
+        cat_other = conn.execute(
+            "SELECT id FROM categories WHERE user_id = 'usr_owner' AND is_default_other = 1"
+        ).fetchone()["id"]
+        conn.execute(
+            """
+            INSERT INTO institutions (
+                id, user_id, provider_item_id, provider_institution_id, name,
+                provider_type, status, created_at
+            )
+            VALUES ('inst_s', 'usr_owner', 'item_s', 'ins_s', 'Chase', 'plaid', 'connected', '2026-01-01T00:00:00Z')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO accounts (
+                id, user_id, institution_id, provider_account_id, name, mask, type, subtype, current_balance
+            )
+            VALUES
+                ('acc_s_cc', 'usr_owner', 'inst_s', 'pa_scc', 'Sapphire', '1234', 'credit', 'credit card', 500.0),
+                ('acc_s_chk', 'usr_owner', 'inst_s', 'pa_schk', 'Checking', '5678', 'depository', 'checking', 4000.0)
+            """
+        )
+
+        rows = [
+            ("tx_e1", "acc_s_cc", "2026-12-01", "Small Coffee", 8.50, 0, ""),
+            ("tx_e2", "acc_s_cc", "2026-12-10", "Big Flight", 620.00, 0, ""),
+            ("tx_e3", "acc_s_cc", "2026-12-05", "Mid Dinner", 85.00, 0, ""),
+            ("tx_e4", "acc_s_cc", "2026-12-08", "Partial Credit", -25.00, 0, ""),
+            ("tx_i1", "acc_s_chk", "2026-12-02", "Savings Interest", -42.00, 1, "interest"),
+            ("tx_i2", "acc_s_chk", "2026-12-15", "Payroll", -3500.00, 1, "salary"),
+            ("tx_i3", "acc_s_chk", "2026-12-07", "Bonus", -900.00, 1, "bonus"),
+        ]
+        for tid, acc, dt, merch, amt, is_inc, src in rows:
+            conn.execute(
+                """
+                INSERT INTO transactions (
+                    id, user_id, account_id, provider_tx_id, date, posted_date,
+                    merchant_name, raw_description, amount, payment_channel,
+                    category_id, category_confidence, is_pending, is_transfer,
+                    is_income, income_source, income_locked
+                )
+                VALUES (?, 'usr_owner', ?, ?, ?, ?, ?, ?, ?, 'card', ?, 100, 0, 0, ?, ?, 1)
+                """,
+                (tid, acc, f"p_{tid}", dt, dt, merch, merch.upper(), amt, cat_other, is_inc, src),
+            )
+
+    # Expenses by date desc / asc
+    date_desc = [t["id"] for t in client.get("/api/transactions?sort_by=date&sort_dir=desc").json()["items"]]
+    assert date_desc == ["tx_e2", "tx_e4", "tx_e3", "tx_e1"]
+    date_asc = [t["id"] for t in client.get("/api/transactions?sort_by=date&sort_dir=asc").json()["items"]]
+    assert date_asc == ["tx_e1", "tx_e3", "tx_e4", "tx_e2"]
+
+    # Expenses by amount desc (highest spend first) / asc (lowest / credits first)
+    amt_desc = [t["id"] for t in client.get("/api/transactions?sort_by=amount&sort_dir=desc").json()["items"]]
+    assert amt_desc == ["tx_e2", "tx_e3", "tx_e1", "tx_e4"]
+    amt_asc = [t["id"] for t in client.get("/api/transactions?sort_by=amount&sort_dir=asc").json()["items"]]
+    assert amt_asc == ["tx_e4", "tx_e1", "tx_e3", "tx_e2"]
+
+    # Pagination respects amount sort cleanly across pages
+    p1 = client.get("/api/transactions?sort_by=amount&sort_dir=desc&limit=2&offset=0").json()
+    p2 = client.get("/api/transactions?sort_by=amount&sort_dir=desc&limit=2&offset=2").json()
+    assert [t["id"] for t in p1["items"]] + [t["id"] for t in p2["items"]] == amt_desc
+
+    # Income by amount desc (highest earned income +$3500 first) / asc (lowest +$42 first)
+    inc_desc = [
+        t["id"]
+        for t in client.get("/api/transactions?tx_type=income&sort_by=amount&sort_dir=desc").json()["items"]
+    ]
+    assert inc_desc == ["tx_i2", "tx_i3", "tx_i1"]
+    inc_asc = [
+        t["id"]
+        for t in client.get("/api/transactions?tx_type=income&sort_by=amount&sort_dir=asc").json()["items"]
+    ]
+    assert inc_asc == ["tx_i1", "tx_i3", "tx_i2"]
+
+
 
 
 

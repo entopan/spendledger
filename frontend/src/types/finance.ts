@@ -2,6 +2,8 @@ export type AccountType = 'credit' | 'depository';
 export type PeriodKey = 'this_month' | 'last_month' | 'last_3_months' | 'ytd' | 'all';
 export type SwipeDirection = 'right' | 'left' | 'down';
 export type TransactionViewType = 'expenses' | 'income' | 'all';
+export type TransactionSortBy = 'date' | 'amount';
+export type TransactionSortDir = 'desc' | 'asc';
 export type IncomeSourceSlug =
   | 'salary'
   | 'bonus'
@@ -215,6 +217,12 @@ export interface Transaction {
   income_source?: string;
   income_source_label?: string;
   income_locked?: boolean;
+  updated_same_merchant_count?: number;
+}
+
+export interface SameMerchantCount {
+  merchant_name: string;
+  other_expense_count: number;
 }
 
 export interface TransactionListResponse {

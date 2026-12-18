@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -10,6 +11,7 @@ from app.models import (
     RecoverSwipeResponse,
     ReviewCardOut,
     ReviewQueueResponse,
+    SameMerchantCountOut,
     SwipeRequest,
     SwipeResponse,
     TransactionListResponse,
@@ -338,6 +340,8 @@ def list_transactions(
     end_date: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     search: str | None = None,
     include_transfers: bool = False,
+    sort_by: Literal["date", "amount"] = Query(default="date"),
+    sort_dir: Literal["desc", "asc"] = Query(default="desc"),
     limit: int = Query(default=200, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     current_user: CurrentUser = Depends(get_current_user),
@@ -391,12 +395,38 @@ def list_transactions(
 
     where_sql = f"WHERE {' AND '.join(conditions)}"
 
+    if sort_by == "amount":
+        if tx_type == "income":
+            order_sql = (
+                "(-t.amount) DESC, t.date DESC, t.id DESC"
+                if sort_dir == "desc"
+                else "(-t.amount) ASC, t.date DESC, t.id DESC"
+            )
+        elif tx_type == "all":
+            order_sql = (
+                "ABS(t.amount) DESC, t.date DESC, t.id DESC"
+                if sort_dir == "desc"
+                else "ABS(t.amount) ASC, t.date DESC, t.id DESC"
+            )
+        else:
+            order_sql = (
+                "t.amount DESC, t.date DESC, t.id DESC"
+                if sort_dir == "desc"
+                else "t.amount ASC, t.date DESC, t.id DESC"
+            )
+    else:
+        order_sql = (
+            "t.date DESC, t.is_pending DESC, t.id DESC"
+            if sort_dir == "desc"
+            else "t.date ASC, t.is_pending ASC, t.id ASC"
+        )
+
     with get_db() as conn:
         rows = conn.execute(
             f"""
             {TX_JOIN_SELECT}
             {where_sql}
-            ORDER BY t.date DESC, t.is_pending DESC, t.id DESC
+            ORDER BY {order_sql}
             LIMIT ? OFFSET ?
             """,
             [*params, limit, offset],
@@ -504,6 +534,45 @@ def unpair_transaction_endpoint(
         return _row_to_tx(row)
 
 
+@router.get("/{tx_id}/same-merchant-count", response_model=SameMerchantCountOut)
+def get_same_merchant_count(
+    tx_id: str,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    """Return how many other non-transfer, non-income expenses share this transaction's merchant."""
+    with get_db() as conn:
+        existing = conn.execute(
+            "SELECT id, merchant_name FROM transactions WHERE id = ? AND user_id = ?",
+            (tx_id, current_user.id),
+        ).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="Transaction not found.")
+
+        merchant_name = str(existing["merchant_name"] or "")
+        merchant_key = normalize_merchant_key(merchant_name)
+        if not merchant_key:
+            return SameMerchantCountOut(merchant_name=merchant_name, other_expense_count=0)
+
+        rows = conn.execute(
+            """
+            SELECT merchant_name
+            FROM transactions
+            WHERE user_id = ?
+              AND id != ?
+              AND is_transfer = 0
+              AND is_income = 0
+            """,
+            (current_user.id, tx_id),
+        ).fetchall()
+        other_count = sum(
+            1 for r in rows if normalize_merchant_key(r["merchant_name"]) == merchant_key
+        )
+        return SameMerchantCountOut(
+            merchant_name=merchant_name,
+            other_expense_count=other_count,
+        )
+
+
 @router.patch("/{tx_id}", response_model=TransactionOut)
 def update_transaction(
     tx_id: str,
@@ -518,12 +587,13 @@ def update_transaction(
 
     with get_db() as conn:
         existing = conn.execute(
-            "SELECT id FROM transactions WHERE id = ? AND user_id = ?",
+            "SELECT id, merchant_name, is_income FROM transactions WHERE id = ? AND user_id = ?",
             (tx_id, current_user.id),
         ).fetchone()
         if not existing:
             raise HTTPException(status_code=404, detail="Transaction not found.")
 
+        original_merchant_key = normalize_merchant_key(existing["merchant_name"])
         updates: list[str] = []
         params: list[object] = []
 
@@ -537,6 +607,7 @@ def update_transaction(
             updates.append("category_id = ?")
             params.append(payload.category_id)
             updates.append("category_confidence = 100")
+            updates.append("rejected_category_ids = '[]'")
         if payload.user_note is not None:
             updates.append("user_note = ?")
             params.append(payload.user_note.strip())
@@ -576,8 +647,71 @@ def update_transaction(
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+        updated_same_merchant_count = 0
+        final_is_income = (
+            payload.is_income
+            if payload.is_income is not None
+            else bool(existing["is_income"])
+        )
+        if (
+            payload.apply_category_to_same_merchant
+            and payload.category_id is not None
+            and not final_is_income
+        ):
+            now_iso = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+            new_merchant_key = (
+                normalize_merchant_key(payload.merchant_name)
+                if payload.merchant_name is not None
+                else original_merchant_key
+            )
+            keys_to_match = {k for k in (original_merchant_key, new_merchant_key) if k}
+            if keys_to_match:
+                siblings = conn.execute(
+                    """
+                    SELECT id, merchant_name
+                    FROM transactions
+                    WHERE user_id = ?
+                      AND id != ?
+                      AND is_transfer = 0
+                      AND is_income = 0
+                    """,
+                    (current_user.id, tx_id),
+                ).fetchall()
+                sibling_ids = [
+                    r["id"]
+                    for r in siblings
+                    if normalize_merchant_key(r["merchant_name"]) in keys_to_match
+                ]
+                if sibling_ids:
+                    placeholders = ",".join("?" for _ in sibling_ids)
+                    conn.execute(
+                        f"""
+                        UPDATE transactions
+                        SET category_id = ?,
+                            category_confidence = 100,
+                            rejected_category_ids = '[]'
+                        WHERE user_id = ? AND id IN ({placeholders})
+                        """,
+                        [payload.category_id, current_user.id, *sibling_ids],
+                    )
+                    updated_same_merchant_count = len(sibling_ids)
+
+                # Learn per-user merchant rule(s) so future synced expenses also get 100% confidence.
+                for m_key in keys_to_match:
+                    conn.execute(
+                        """
+                        INSERT INTO merchant_rules (user_id, merchant_key, category_id, updated_at)
+                        VALUES (?, ?, ?, ?)
+                        ON CONFLICT(user_id, merchant_key)
+                        DO UPDATE SET category_id = excluded.category_id, updated_at = excluded.updated_at
+                        """,
+                        (current_user.id, m_key, payload.category_id, now_iso),
+                    )
+
         row = conn.execute(
             f"{TX_JOIN_SELECT} WHERE t.id = ? AND t.user_id = ?",
             (tx_id, current_user.id),
         ).fetchone()
-        return _row_to_tx(row)
+        tx_out = _row_to_tx(row)
+        tx_out.updated_same_merchant_count = updated_same_merchant_count
+        return tx_out
