@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -599,9 +600,11 @@ def test_plaid_hosted_link_sync_update_mode_and_unlink(client: TestClient, monke
     assert raw_token.startswith(ENCRYPTED_PREFIX)
     assert "access-sandbox-xyz" not in raw_token
 
-    # 4. Verify mapping: Payroll excluded as transfer, Zelle kept as low-conf spending, Amazon capped at 48%
+    # 4. Verify mapping: Under Option B (pure rigid pairing), unpaired inflows stay visible,
+    #    Zelle stays low-conf spending, and Amazon is capped at 48%.
     txs = client.get("/api/transactions").json()["items"]
-    assert len(txs) == 3  # Payroll excluded from spending
+    assert len(txs) == 4
+    assert all(t["is_transfer"] is False for t in txs)
     by_merchant = {t["merchant_name"]: t for t in txs}
     assert by_merchant["Trader Joe's"]["category_name"] == "Groceries"
     assert by_merchant["Trader Joe's"]["category_confidence"] == 92
@@ -610,6 +613,7 @@ def test_plaid_hosted_link_sync_update_mode_and_unlink(client: TestClient, monke
     assert by_merchant["Zelle to Alex"]["category_confidence"] <= 25
     assert by_merchant["Amazon"]["category_name"] == "Shopping"
     assert by_merchant["Amazon"]["category_confidence"] == 48
+    assert by_merchant["PAYROLL DIRECT DEPOSIT"]["amount"] == -3500.00
 
     # 5. Simulate ITEM_LOGIN_REQUIRED -> marks institution needs_reauth, then repair via Update Mode
     err_sync = client.post(f"/api/accounts/{inst_id}/sync")
@@ -1517,6 +1521,494 @@ def test_recurring_bills_detection_price_hikes_overrides_and_isolation(tmp_path,
         assert bob_rec["active_count"] == 0
         assert bob_rec["monthly_total"] == 0.0
         assert bob_rec["items"] == []
+
+
+def test_rigid_paired_transfers_cross_account_same_card_and_manual_overrides(
+    client: TestClient,
+):
+    """Verify Option B pure rigid 1-to-1 transfer & same-card perk offset pairing end-to-end."""
+    with get_db() as conn:
+        cat_other = conn.execute(
+            "SELECT id FROM categories WHERE user_id = 'usr_owner' AND is_default_other = 1"
+        ).fetchone()["id"]
+        cat_travel = conn.execute(
+            "SELECT id FROM categories WHERE user_id = 'usr_owner' AND name = 'Travel'"
+        ).fetchone()["id"]
+        cat_shop = conn.execute(
+            "SELECT id FROM categories WHERE user_id = 'usr_owner' AND name = 'Shopping'"
+        ).fetchone()["id"]
+
+        # Two separate institutions: Chase (Checking) and American Express (Amex Platinum)
+        conn.execute(
+            """
+            INSERT INTO institutions (
+                id, user_id, provider_item_id, provider_institution_id, name,
+                provider_type, status, created_at
+            )
+            VALUES
+                ('inst_chase', 'usr_owner', 'item_chase', 'ins_chase', 'Chase', 'plaid', 'connected', '2026-01-01T00:00:00Z'),
+                ('inst_amex', 'usr_owner', 'item_amex', 'ins_amex', 'American Express', 'plaid', 'connected', '2026-01-01T00:00:00Z')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO accounts (
+                id, user_id, institution_id, provider_account_id, name, mask, type, subtype, current_balance
+            )
+            VALUES
+                ('acc_chk', 'usr_owner', 'inst_chase', 'pa_chk', 'Chase Checking', '4410', 'depository', 'checking', 6200.00),
+                ('acc_amex', 'usr_owner', 'inst_amex', 'pa_amex', 'Amex Platinum', '1008', 'credit', 'credit card', 945.00)
+            """
+        )
+
+        rows = [
+            # 1. Cross-account payment pair (2 days apart, within ±7d) -> MUST pair as cross_account
+            ("tx_pay_out", "acc_chk", "2026-12-01", "AMEX EPAYMENT", "ACH DEBIT AMEX EPAYMENT", 1200.00, "ach", "LOAN_PAYMENTS", "LOAN_PAYMENTS_CREDIT_CARD_PAYMENT", cat_other),
+            ("tx_pay_in", "acc_amex", "2026-12-03", "ONLINE PAYMENT - THANK YOU", "ONLINE PAYMENT - THANK YOU", -1200.00, "ach", "LOAN_PAYMENTS", "LOAN_PAYMENTS_CREDIT_CARD_PAYMENT", cat_other),
+            # 2. Same-card Amex CLEAR perk offset (14 days apart, within 30d; Plaid tags credit as INCOME) -> MUST pair as same_card_offset
+            ("tx_clear_charge", "acc_amex", "2026-11-15", "CLEAR *CLEARME.COM", "CLEAR *CLEARME.COM NY", 209.00, "card", "TRAVEL", "TRAVEL_OTHER_TRAVEL", cat_travel),
+            ("tx_clear_credit", "acc_amex", "2026-11-29", "AMEX CLEAR CREDIT", "AMEX CLEAR CREDIT", -209.00, "card", "INCOME", "INCOME_OTHER_INCOME", cat_other),
+            # 3. Same-card perk offset at +29 days (inside 30d window) -> MUST pair as same_card_offset
+            ("tx_29d_charge", "acc_amex", "2026-10-10", "United Airlines", "UNITED AIRLINES FEE", 100.00, "card", "TRAVEL", "TRAVEL_FLIGHTS", cat_travel),
+            ("tx_29d_credit", "acc_amex", "2026-11-08", "AMEX Airline Credit", "AMEX AIRLINE FEE REIMBURSEMENT", -100.00, "card", "TRANSFER_IN", "TRANSFER_IN_OTHER", cat_other),
+            # 4. Same-card perk offset at +35 days (outside 30d window) -> MUST NOT auto-pair
+            ("tx_35d_charge", "acc_amex", "2026-09-01", "Digital Sub", "NYTIMES SUBSCRIPTION", 20.00, "card", "ENTERTAINMENT", "ENTERTAINMENT_OTHER", cat_other),
+            ("tx_35d_credit", "acc_amex", "2026-10-06", "Amex Digital Credit", "PLATINUM DIGITAL ENTERTAINMENT CREDIT", -20.00, "card", "INCOME", "INCOME_OTHER_INCOME", cat_other),
+            # 5. Partial perk credit ($75 Saks purchase + -$50 Saks credit) -> NEITHER marked transfer; net = $25
+            ("tx_saks_buy", "acc_amex", "2026-12-05", "Saks Fifth Avenue", "SAKS FIFTH AVENUE ONLINE", 75.00, "card", "GENERAL_MERCHANDISE", "GENERAL_MERCHANDISE_DEPARTMENT_STORES", cat_shop),
+            ("tx_saks_credit", "acc_amex", "2026-12-09", "Shop Saks with Platinum", "SHOP SAKS WITH PLATINUM", -50.00, "card", "INCOME", "INCOME_OTHER_INCOME", cat_shop),
+            # 6. Unpaired checking outflow to an unlinked card (Option B) -> MUST stay is_transfer = False
+            ("tx_unlinked_bilt", "acc_chk", "2026-12-04", "Bilt Card Payment", "ACH PAYMENT BILT CARD", 850.00, "ach", "LOAN_PAYMENTS", "LOAN_PAYMENTS_CREDIT_CARD_PAYMENT", cat_other),
+            # 7. Unlinked bill payment on Amex matching a random purchase amount -> MUST NOT pair as same_card_offset!
+            ("tx_hotel_buy", "acc_amex", "2026-12-02", "Boutique Hotel", "BOUTIQUE HOTEL STAY", 333.00, "card", "TRAVEL", "TRAVEL_LODGING", cat_travel),
+            ("tx_unlinked_amex_pay", "acc_amex", "2026-12-06", "ONLINE PAYMENT - THANK YOU", "ONLINE PAYMENT - THANK YOU", -333.00, "ach", "LOAN_PAYMENTS", "LOAN_PAYMENTS_CREDIT_CARD_PAYMENT", cat_other),
+            # 8. Same-depository reversal -> MUST pair as same_account_offset
+            ("tx_chk_err", "acc_chk", "2026-12-07", "Gym Auto Debit", "ACH DEBIT EQUINOX", 140.00, "ach", "PERSONAL_CARE", "PERSONAL_CARE_GYMS", cat_other),
+            ("tx_chk_rev", "acc_chk", "2026-12-10", "Gym Auto Debit Reversal", "ACH REVERSAL EQUINOX", -140.00, "ach", "TRANSFER_IN", "TRANSFER_IN_OTHER", cat_other),
+        ]
+        for tid, acc_id, dt, merch, raw, amt, chan, bcode, blabel, cid in rows:
+            conn.execute(
+                """
+                INSERT INTO transactions (
+                    id, user_id, account_id, provider_tx_id, date, posted_date,
+                    merchant_name, raw_description, amount, payment_channel,
+                    bank_category_code, bank_category_label,
+                    category_id, category_confidence, is_pending, is_transfer
+                )
+                VALUES (?, 'usr_owner', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 90, 0, 0)
+                """,
+                (tid, acc_id, f"p_{tid}", dt, dt, merch, raw, amt, chan, bcode, blabel, cid),
+            )
+
+    # Trigger reconciliation via API
+    rec_res = client.post("/api/transactions/reconcile-transfers")
+    assert rec_res.status_code == 200
+    rec = rec_res.json()
+    assert rec["cross_account_pairs"] == 1
+    assert rec["same_card_offset_pairs"] == 2  # CLEAR + 29-day airline credit
+    assert rec["same_account_offset_pairs"] == 1  # Checking reversal
+    assert rec["total_pairs"] == 4
+
+    all_txs = client.get("/api/transactions?include_transfers=true&limit=100").json()["items"]
+    by_id = {t["id"]: t for t in all_txs}
+
+    # Verify cross-account pair symmetry & hydrated partner summary
+    assert by_id["tx_pay_out"]["is_transfer"] is True
+    assert by_id["tx_pay_out"]["transfer_match_type"] == "cross_account"
+    assert by_id["tx_pay_out"]["transfer_pair_id"] == "tx_pay_in"
+    assert by_id["tx_pay_out"]["transfer_partner"]["id"] == "tx_pay_in"
+    assert by_id["tx_pay_out"]["transfer_partner"]["account_name"] == "Amex Platinum"
+    assert by_id["tx_pay_in"]["is_transfer"] is True
+    assert by_id["tx_pay_in"]["transfer_pair_id"] == "tx_pay_out"
+
+    # Verify CLEAR +$209 <-> -$209 same-card offset pair
+    assert by_id["tx_clear_charge"]["is_transfer"] is True
+    assert by_id["tx_clear_charge"]["transfer_match_type"] == "same_card_offset"
+    assert by_id["tx_clear_charge"]["transfer_pair_id"] == "tx_clear_credit"
+    assert by_id["tx_clear_credit"]["is_transfer"] is True
+    assert by_id["tx_clear_credit"]["transfer_pair_id"] == "tx_clear_charge"
+
+    # Verify 29d paired, 35d NOT paired
+    assert by_id["tx_29d_charge"]["is_transfer"] is True
+    assert by_id["tx_29d_credit"]["is_transfer"] is True
+    assert by_id["tx_35d_charge"]["is_transfer"] is False
+    assert by_id["tx_35d_credit"]["is_transfer"] is False
+
+    # Verify partial Saks perk NOT marked transfer, and net spending of Saks is +$25
+    assert by_id["tx_saks_buy"]["is_transfer"] is False
+    assert by_id["tx_saks_credit"]["is_transfer"] is False
+    saks_list = client.get("/api/transactions?search=Saks").json()
+    assert saks_list["total_count"] == 2
+    assert saks_list["total_spend"] == 25.00
+
+    # Verify Option B: unpaired checking payment & unlinked card bill payment stay visible
+    assert by_id["tx_unlinked_bilt"]["is_transfer"] is False
+    assert by_id["tx_hotel_buy"]["is_transfer"] is False
+    assert by_id["tx_unlinked_amex_pay"]["is_transfer"] is False
+
+    # Verify same-depository reversal paired
+    assert by_id["tx_chk_err"]["is_transfer"] is True
+    assert by_id["tx_chk_err"]["transfer_match_type"] == "same_account_offset"
+    assert by_id["tx_chk_rev"]["transfer_pair_id"] == "tx_chk_err"
+
+    # Default GET /api/transactions hides all 8 paired rows
+    visible_ids = {t["id"] for t in client.get("/api/transactions?limit=100").json()["items"]}
+    assert "tx_clear_charge" not in visible_ids
+    assert "tx_clear_credit" not in visible_ids
+    assert "tx_saks_buy" in visible_ids
+    assert "tx_saks_credit" in visible_ids
+
+    # Manual Unpair Both -> symmetrically restores both CLEAR rows AND locks them against re-pairing
+    unpair_res = client.post("/api/transactions/tx_clear_charge/unpair")
+    assert unpair_res.status_code == 200
+    assert unpair_res.json()["is_transfer"] is False
+    assert unpair_res.json()["transfer_pair_id"] is None
+    assert unpair_res.json()["transfer_locked"] is True
+
+    # Re-running reconciliation MUST respect the manual lock and NOT re-pair CLEAR
+    client.post("/api/transactions/reconcile-transfers")
+    after_rec = {
+        t["id"]: t for t in client.get("/api/transactions?include_transfers=true&limit=100").json()["items"]
+    }
+    assert after_rec["tx_clear_charge"]["is_transfer"] is False
+    assert after_rec["tx_clear_credit"]["is_transfer"] is False
+    assert after_rec["tx_clear_credit"]["transfer_locked"] is True
+
+    # Pair Candidates ranks the exact -$209 CLEAR credit first
+    cand_res = client.get("/api/transactions/tx_clear_charge/pair-candidates")
+    assert cand_res.status_code == 200
+    cands = cand_res.json()
+    assert len(cands) >= 1
+    assert cands[0]["id"] == "tx_clear_credit"
+    assert cands[0]["exact_amount_match"] is True
+    assert cands[0]["days_apart"] == 14
+
+    # Manual Pair re-links them symmetrically as 'manual' + locked
+    pair_res = client.post(
+        "/api/transactions/tx_clear_charge/pair",
+        json={"partner_tx_id": "tx_clear_credit"},
+    )
+    assert pair_res.status_code == 200
+    paired = pair_res.json()
+    assert paired["is_transfer"] is True
+    assert paired["transfer_match_type"] == "manual"
+    assert paired["transfer_pair_id"] == "tx_clear_credit"
+    assert paired["transfer_partner"]["id"] == "tx_clear_credit"
+
+    # Toggling is_transfer=False via PATCH symmetrically unpairs BOTH halves
+    patch_res = client.patch("/api/transactions/tx_clear_credit", json={"is_transfer": False})
+    assert patch_res.status_code == 200
+    assert patch_res.json()["is_transfer"] is False
+    after_patch = {
+        t["id"]: t for t in client.get("/api/transactions?include_transfers=true&limit=100").json()["items"]
+    }
+    assert after_patch["tx_clear_charge"]["is_transfer"] is False
+    assert after_patch["tx_clear_charge"]["transfer_pair_id"] is None
+
+    # Unlinking Chase Checking immediately unmarks the orphaned Amex -$1,200 payment half!
+    del_res = client.delete("/api/accounts/inst_chase")
+    assert del_res.status_code == 204
+    after_unlink = {
+        t["id"]: t for t in client.get("/api/transactions?include_transfers=true&limit=100").json()["items"]
+    }
+    assert "tx_pay_out" not in after_unlink
+    assert after_unlink["tx_pay_in"]["is_transfer"] is False
+    assert after_unlink["tx_pay_in"]["transfer_pair_id"] is None
+
+    # Multi-user isolation: another user's opposite-amount tx can NEVER auto-pair or manually pair
+    with get_db() as conn:
+        conn.execute(
+            """
+            INSERT INTO users (id, email, display_name, role, is_active, session_version, created_at)
+            VALUES ('usr_other', 'other@example.com', 'Other', 'member', 1, 1, '2026-01-01T00:00:00Z')
+            """
+        )
+        conn.execute(
+            "INSERT INTO categories VALUES ('cat_usr_other', 'usr_other', 'Other', '#64748B', 1, 1)"
+        )
+        conn.execute(
+            """
+            INSERT INTO institutions (
+                id, user_id, provider_item_id, provider_institution_id, name, provider_type, status, created_at
+            )
+            VALUES ('inst_other', 'usr_other', 'item_other', 'ins_chase', 'Chase', 'plaid', 'connected', '2026-01-01T00:00:00Z')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO accounts (
+                id, user_id, institution_id, provider_account_id, name, mask, type, subtype, current_balance
+            )
+            VALUES ('acc_other_chk', 'usr_other', 'inst_other', 'pa_other', 'Other Checking', '9999', 'depository', 'checking', 5000.0)
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO transactions (
+                id, user_id, account_id, provider_tx_id, date, posted_date,
+                merchant_name, raw_description, amount, payment_channel,
+                bank_category_code, bank_category_label,
+                category_id, category_confidence, is_pending, is_transfer
+            )
+            VALUES (
+                'tx_other_user_pay', 'usr_other', 'acc_other_chk', 'p_other_1', '2026-12-03', '2026-12-03',
+                'AMEX EPAYMENT', 'AMEX EPAYMENT', 1200.00, 'ach',
+                'LOAN_PAYMENTS', 'LOAN_PAYMENTS_CREDIT_CARD_PAYMENT',
+                'cat_usr_other', 90, 0, 0
+            )
+            """
+        )
+
+    client.post("/api/transactions/reconcile-transfers")
+    after_iso = {
+        t["id"]: t for t in client.get("/api/transactions?include_transfers=true&limit=100").json()["items"]
+    }
+    assert after_iso["tx_pay_in"]["is_transfer"] is False
+    cross_pair = client.post(
+        "/api/transactions/tx_pay_in/pair", json={"partner_tx_id": "tx_other_user_pay"}
+    )
+    assert cross_pair.status_code == 404
+
+
+def test_startup_migration_reconciles_existing_synced_transactions(tmp_path):
+    """Upgrading a pre-pairing SQLite DB adds pairing columns and reconciles already-synced rows."""
+    db_file = tmp_path / "legacy_railway.db"
+    conn = sqlite3.connect(str(db_file))
+    try:
+        # Simulate an existing multi-user Railway DB BEFORE transfer_pair_id / app_meta existed
+        conn.executescript(
+            """
+            CREATE TABLE users (
+                id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, display_name TEXT NOT NULL DEFAULT '',
+                role TEXT NOT NULL DEFAULT 'member', is_active INTEGER NOT NULL DEFAULT 1,
+                session_version INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, last_login_at TEXT
+            );
+            CREATE TABLE institutions (
+                id TEXT PRIMARY KEY, user_id TEXT NOT NULL, provider_item_id TEXT UNIQUE NOT NULL,
+                provider_institution_id TEXT NOT NULL, name TEXT NOT NULL, provider_type TEXT NOT NULL DEFAULT 'plaid',
+                provider_access_token TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'connected',
+                error_message TEXT NOT NULL DEFAULT '', sync_cursor TEXT, last_synced_at TEXT, created_at TEXT NOT NULL
+            );
+            CREATE TABLE accounts (
+                id TEXT PRIMARY KEY, user_id TEXT NOT NULL, institution_id TEXT NOT NULL,
+                provider_account_id TEXT NOT NULL, name TEXT NOT NULL, mask TEXT NOT NULL,
+                type TEXT NOT NULL, subtype TEXT NOT NULL, current_balance REAL NOT NULL DEFAULT 0.0,
+                is_active INTEGER NOT NULL DEFAULT 1
+            );
+            CREATE TABLE categories (
+                id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT NOT NULL, color TEXT NOT NULL,
+                sort_order INTEGER NOT NULL DEFAULT 100, is_default_other INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE transactions (
+                id TEXT PRIMARY KEY, user_id TEXT NOT NULL, account_id TEXT NOT NULL,
+                provider_tx_id TEXT NOT NULL, date TEXT NOT NULL, posted_date TEXT,
+                merchant_name TEXT NOT NULL, raw_description TEXT NOT NULL, amount REAL NOT NULL,
+                payment_channel TEXT NOT NULL DEFAULT 'card', bank_category_code TEXT NOT NULL DEFAULT '',
+                bank_category_label TEXT NOT NULL DEFAULT '', category_id TEXT NOT NULL,
+                category_confidence INTEGER NOT NULL DEFAULT 50, rejected_category_ids TEXT NOT NULL DEFAULT '[]',
+                last_reviewed_at TEXT, user_note TEXT NOT NULL DEFAULT '', is_pending INTEGER NOT NULL DEFAULT 0,
+                is_transfer INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT INTO users VALUES ('usr_owner', 'owner@example.com', 'Owner', 'admin', 1, 1, '2026-01-01T00:00:00Z', NULL);
+            INSERT INTO categories VALUES ('cat_other', 'usr_owner', 'Other', '#64748B', 6, 1);
+            INSERT INTO institutions VALUES ('inst_amex', 'usr_owner', 'item_1', 'ins_amex', 'American Express', 'plaid', '', 'connected', '', 'cur1', '2026-12-01', '2026-01-01');
+            INSERT INTO accounts VALUES ('acc_amex', 'usr_owner', 'inst_amex', 'pa_1', 'Amex Platinum', '1008', 'credit', 'credit card', 500.0, 1);
+            -- Legacy bug state: +$209 CLEAR visible (is_transfer=0), -$209 AMEX CLEAR CREDIT hidden (is_transfer=1),
+            -- and -$50 partial Saks credit wrongly hidden (is_transfer=1).
+            INSERT INTO transactions VALUES ('tx_clear_1', 'usr_owner', 'acc_amex', 'p1', '2026-12-01', '2026-12-02', 'CLEAR *CLEARME.COM', 'CLEAR *CLEARME.COM', 209.00, 'card', 'TRAVEL', 'TRAVEL_OTHER', 'cat_other', 90, '[]', NULL, '', 0, 0);
+            INSERT INTO transactions VALUES ('tx_clear_2', 'usr_owner', 'acc_amex', 'p2', '2026-12-04', '2026-12-04', 'AMEX CLEAR CREDIT', 'AMEX CLEAR CREDIT', -209.00, 'card', 'INCOME', 'INCOME_OTHER', 'cat_other', 90, '[]', NULL, '', 0, 1);
+            INSERT INTO transactions VALUES ('tx_saks_1', 'usr_owner', 'acc_amex', 'p3', '2026-12-05', '2026-12-05', 'Saks Fifth Avenue', 'SAKS', 75.00, 'card', 'SHOP', 'SHOP', 'cat_other', 90, '[]', NULL, '', 0, 0);
+            INSERT INTO transactions VALUES ('tx_saks_2', 'usr_owner', 'acc_amex', 'p4', '2026-12-08', '2026-12-08', 'AMEX SAKS CREDIT', 'AMEX SAKS CREDIT', -50.00, 'card', 'INCOME', 'INCOME_OTHER', 'cat_other', 90, '[]', NULL, '', 0, 1);
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    # Running init_db() upgrades schema AND reconciles existing synced rows in one pass
+    init_db(str(db_file))
+
+    with get_db(str(db_file)) as upgraded:
+        rows = {
+            r["id"]: dict(r)
+            for r in upgraded.execute(
+                "SELECT id, is_transfer, transfer_pair_id, transfer_match_type FROM transactions"
+            ).fetchall()
+        }
+        assert rows["tx_clear_1"]["is_transfer"] == 1
+        assert rows["tx_clear_1"]["transfer_pair_id"] == "tx_clear_2"
+        assert rows["tx_clear_1"]["transfer_match_type"] == "same_card_offset"
+        assert rows["tx_clear_2"]["is_transfer"] == 1
+        assert rows["tx_clear_2"]["transfer_pair_id"] == "tx_clear_1"
+        # Solo partial -$50 credit is un-hidden so net spend = $75 - $50 = $25!
+        assert rows["tx_saks_1"]["is_transfer"] == 0
+        assert rows["tx_saks_2"]["is_transfer"] == 0
+        assert rows["tx_saks_2"]["transfer_pair_id"] is None
+        meta = upgraded.execute(
+            "SELECT value FROM app_meta WHERE key = 'rigid_transfer_pairing_v1'"
+        ).fetchone()
+        assert meta is not None
+
+
+def test_no_duplicate_transfer_pairing_invariants(client: TestClient):
+    """Guarantee strict 1-to-1 pairing: no transaction can ever be paired more than once."""
+    with get_db() as conn:
+        cat_other = conn.execute(
+            "SELECT id FROM categories WHERE user_id = 'usr_owner' AND is_default_other = 1"
+        ).fetchone()["id"]
+        conn.execute(
+            """
+            INSERT INTO institutions (
+                id, user_id, provider_item_id, provider_institution_id, name,
+                provider_type, status, created_at
+            )
+            VALUES
+                ('inst_c', 'usr_owner', 'item_c', 'ins_c', 'Chase', 'plaid', 'connected', '2026-01-01T00:00:00Z'),
+                ('inst_a', 'usr_owner', 'item_a', 'ins_a', 'American Express', 'plaid', 'connected', '2026-01-01T00:00:00Z')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO accounts (
+                id, user_id, institution_id, provider_account_id, name, mask, type, subtype, current_balance
+            )
+            VALUES
+                ('acc_c', 'usr_owner', 'inst_c', 'pa_c', 'Chase Checking', '1111', 'depository', 'checking', 5000.0),
+                ('acc_a', 'usr_owner', 'inst_a', 'pa_a', 'Amex Platinum', '2222', 'credit', 'credit card', 1000.0)
+            """
+        )
+
+        rows = [
+            # Case 1: TWO +$209 CLEAR charges and ONLY ONE -$209 CLEAR credit -> only closest pairs
+            ("tx_dup_clear_old", "acc_a", "2026-12-01", "CLEAR *CLEARME.COM", "CLEAR *CLEARME.COM", 209.00, "card", "TRAVEL", "TRAVEL_OTHER"),
+            ("tx_dup_clear_new", "acc_a", "2026-12-10", "CLEAR *CLEARME.COM", "CLEAR *CLEARME.COM", 209.00, "card", "TRAVEL", "TRAVEL_OTHER"),
+            ("tx_dup_clear_cr", "acc_a", "2026-12-14", "AMEX CLEAR CREDIT", "AMEX CLEAR CREDIT", -209.00, "card", "INCOME", "INCOME_OTHER"),
+            # Case 2: ONE +$100 airline charge and TWO -$100 credits -> only closest pairs
+            ("tx_one_air_buy", "acc_a", "2026-11-10", "United Airlines", "UNITED AIRLINES", 100.00, "card", "TRAVEL", "TRAVEL_FLIGHTS"),
+            ("tx_one_air_cr1", "acc_a", "2026-11-12", "AMEX Airline Credit", "AMEX UNITED CREDIT", -100.00, "card", "INCOME", "INCOME_OTHER"),
+            ("tx_one_air_cr2", "acc_a", "2026-11-20", "AMEX Airline Credit", "AMEX UNITED CREDIT", -100.00, "card", "INCOME", "INCOME_OTHER"),
+            # Case 3: TWO identical $500 cross-account payments & TWO -$500 receipts -> 2 disjoint 1-to-1 pairs
+            ("tx_p500_out_1", "acc_c", "2026-12-01", "AMEX EPAYMENT", "AMEX EPAYMENT", 500.00, "ach", "LOAN_PAYMENTS", "LOAN_PAYMENTS_CREDIT_CARD_PAYMENT"),
+            ("tx_p500_in_1", "acc_a", "2026-12-02", "ONLINE PAYMENT - THANK YOU", "ONLINE PAYMENT - THANK YOU", -500.00, "ach", "LOAN_PAYMENTS", "LOAN_PAYMENTS_CREDIT_CARD_PAYMENT"),
+            ("tx_p500_out_2", "acc_c", "2026-12-04", "AMEX EPAYMENT", "AMEX EPAYMENT", 500.00, "ach", "LOAN_PAYMENTS", "LOAN_PAYMENTS_CREDIT_CARD_PAYMENT"),
+            ("tx_p500_in_2", "acc_a", "2026-12-05", "ONLINE PAYMENT - THANK YOU", "ONLINE PAYMENT - THANK YOU", -500.00, "ach", "LOAN_PAYMENTS", "LOAN_PAYMENTS_CREDIT_CARD_PAYMENT"),
+        ]
+        for tid, acc, dt, merch, raw, amt, ch, bc, bl in rows:
+            conn.execute(
+                """
+                INSERT INTO transactions (
+                    id, user_id, account_id, provider_tx_id, date, posted_date,
+                    merchant_name, raw_description, amount, payment_channel,
+                    bank_category_code, bank_category_label,
+                    category_id, category_confidence, is_pending, is_transfer
+                )
+                VALUES (?, 'usr_owner', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 90, 0, 0)
+                """,
+                (tid, acc, f"p_{tid}", dt, dt, merch, raw, amt, ch, bc, bl, cat_other),
+            )
+
+    rec = client.post("/api/transactions/reconcile-transfers").json()
+    assert rec["cross_account_pairs"] == 2
+    assert rec["same_card_offset_pairs"] == 2
+    assert rec["total_pairs"] == 4
+
+    by_id = {
+        t["id"]: t
+        for t in client.get("/api/transactions?include_transfers=true&limit=100").json()["items"]
+    }
+
+    # Case 1: Only the Dec 10 CLEAR pairs with Dec 14 credit; Dec 1 stays unpaired
+    assert by_id["tx_dup_clear_new"]["is_transfer"] is True
+    assert by_id["tx_dup_clear_new"]["transfer_pair_id"] == "tx_dup_clear_cr"
+    assert by_id["tx_dup_clear_cr"]["transfer_pair_id"] == "tx_dup_clear_new"
+    assert by_id["tx_dup_clear_old"]["is_transfer"] is False
+    assert by_id["tx_dup_clear_old"]["transfer_pair_id"] is None
+
+    # Case 2: Only Nov 12 credit pairs with Nov 10 charge; Nov 20 credit stays unpaired
+    assert by_id["tx_one_air_buy"]["transfer_pair_id"] == "tx_one_air_cr1"
+    assert by_id["tx_one_air_cr1"]["transfer_pair_id"] == "tx_one_air_buy"
+    assert by_id["tx_one_air_cr2"]["is_transfer"] is False
+    assert by_id["tx_one_air_cr2"]["transfer_pair_id"] is None
+
+    # Case 3: Disjoint 1-to-1 $500 pairs
+    assert by_id["tx_p500_out_1"]["transfer_pair_id"] == "tx_p500_in_1"
+    assert by_id["tx_p500_in_1"]["transfer_pair_id"] == "tx_p500_out_1"
+    assert by_id["tx_p500_out_2"]["transfer_pair_id"] == "tx_p500_in_2"
+    assert by_id["tx_p500_in_2"]["transfer_pair_id"] == "tx_p500_out_2"
+
+    # Global strict 1-to-1 bijection invariant across all paired rows
+    paired_rows = [t for t in by_id.values() if t["transfer_pair_id"] is not None]
+    pair_targets = [t["transfer_pair_id"] for t in paired_rows]
+    assert len(pair_targets) == len(set(pair_targets))  # zero duplicate targets
+    for t in paired_rows:
+        pid = t["transfer_pair_id"]
+        assert pid != t["id"]
+        assert by_id[pid]["transfer_pair_id"] == t["id"]
+
+    # Manual duplicate-pairing MUST be rejected with HTTP 409 Conflict!
+    dup_pair_res = client.post(
+        "/api/transactions/tx_dup_clear_old/pair",
+        json={"partner_tx_id": "tx_dup_clear_cr"},
+    )
+    assert dup_pair_res.status_code == 409
+
+    # Candidate picker excludes already-paired rows and returns [] for an already-paired tx
+    old_cands = client.get("/api/transactions/tx_dup_clear_old/pair-candidates").json()
+    assert all(c["id"] != "tx_dup_clear_cr" for c in old_cands)
+    assert client.get("/api/transactions/tx_dup_clear_new/pair-candidates").json() == []
+
+    # Dynamic partner swap under UNIQUE index: adding a closer Dec 13 CLEAR charge swaps cleanly!
+    with get_db() as conn:
+        conn.execute(
+            """
+            INSERT INTO transactions (
+                id, user_id, account_id, provider_tx_id, date, posted_date,
+                merchant_name, raw_description, amount, payment_channel,
+                bank_category_code, bank_category_label,
+                category_id, category_confidence, is_pending, is_transfer
+            )
+            VALUES (
+                'tx_dup_clear_closest', 'usr_owner', 'acc_a', 'p_closest', '2026-12-13', '2026-12-13',
+                'CLEAR *CLEARME.COM', 'CLEAR *CLEARME.COM', 209.00, 'card',
+                'TRAVEL', 'TRAVEL_OTHER', ?, 90, 0, 0
+            )
+            """,
+            (cat_other,),
+        )
+    swap_res = client.post("/api/transactions/reconcile-transfers")
+    assert swap_res.status_code == 200
+    swapped = {
+        t["id"]: t
+        for t in client.get("/api/transactions?include_transfers=true&limit=100").json()["items"]
+    }
+    assert swapped["tx_dup_clear_closest"]["transfer_pair_id"] == "tx_dup_clear_cr"
+    assert swapped["tx_dup_clear_cr"]["transfer_pair_id"] == "tx_dup_clear_closest"
+    assert swapped["tx_dup_clear_new"]["is_transfer"] is False
+    assert swapped["tx_dup_clear_new"]["transfer_pair_id"] is None
+
+    # Locking one half via PATCH symmetrically locks BOTH halves so reconcile never splits them
+    patch_lock = client.patch("/api/transactions/tx_dup_clear_closest", json={"is_transfer": True})
+    assert patch_lock.status_code == 200
+    with get_db() as conn:
+        lock_states = {
+            r["id"]: r["transfer_locked"]
+            for r in conn.execute(
+                "SELECT id, transfer_locked FROM transactions WHERE id IN ('tx_dup_clear_closest', 'tx_dup_clear_cr')"
+            ).fetchall()
+        }
+    assert lock_states == {"tx_dup_clear_closest": 1, "tx_dup_clear_cr": 1}
+
+    # Database-engine hard guarantees: raw SQL duplicate transfer_pair_id OR self-pair MUST fail!
+    with pytest.raises(sqlite3.IntegrityError):
+        with get_db() as conn:
+            conn.execute(
+                "UPDATE transactions SET transfer_pair_id = 'tx_dup_clear_cr' WHERE id = 'tx_dup_clear_old'"
+            )
+    with pytest.raises(sqlite3.IntegrityError):
+        with get_db() as conn:
+            conn.execute(
+                "UPDATE transactions SET transfer_pair_id = 'tx_dup_clear_old' WHERE id = 'tx_dup_clear_old'"
+            )
 
 
 

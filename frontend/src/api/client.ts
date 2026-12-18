@@ -11,6 +11,7 @@ import type {
   PeriodKey,
   PlaidCompleteResponse,
   PlaidLinkTokenResponse,
+  ReconcileTransfersResult,
   RecoverSwipeResponse,
   RecurringSummaryResponse,
   ReviewQueueResponse,
@@ -20,6 +21,7 @@ import type {
   SyncResult,
   Transaction,
   TransactionListResponse,
+  TransferCandidate,
 } from '../types/finance';
 
 export const UNAUTHORIZED_EVENT = 'spendledger:unauthorized';
@@ -226,6 +228,27 @@ export const api = {
     request<Transaction>(`/api/transactions/${txId}`, {
       method: 'PATCH',
       body: JSON.stringify(payload),
+    }),
+
+  getPairCandidates: (txId: string, limit = 15) =>
+    request<TransferCandidate[]>(
+      `/api/transactions/${txId}/pair-candidates?limit=${limit}`
+    ),
+
+  pairTransaction: (txId: string, partner_tx_id: string) =>
+    request<Transaction>(`/api/transactions/${txId}/pair`, {
+      method: 'POST',
+      body: JSON.stringify({ partner_tx_id }),
+    }),
+
+  unpairTransaction: (txId: string) =>
+    request<Transaction>(`/api/transactions/${txId}/unpair`, {
+      method: 'POST',
+    }),
+
+  reconcileTransfers: () =>
+    request<ReconcileTransfersResult>('/api/transactions/reconcile-transfers', {
+      method: 'POST',
     }),
 
   getCategories: () => request<Category[]>('/api/categories'),

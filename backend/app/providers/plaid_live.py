@@ -89,33 +89,14 @@ def _detect_channel(tx: dict[str, Any], account_type: str) -> str:
 
 
 def _detect_is_transfer(tx: dict[str, Any], payment_channel: str, amount: float) -> bool:
-    """Identify credit card bill payments, internal account transfers, and payroll/income inflows.
+    """Return False at ingestion time under Option B (100% Pure Rigid Pairing).
 
-    Zelle/Venmo/Check outflows are treated as real spending (not hidden transfers).
+    SpendLedger never unilaterally hides a single transaction based on Plaid category guesses
+    (which previously hid Amex perk reimbursements tagged as INCOME / TRANSFER_IN). Instead,
+    `reconcile_transfer_pairs` marks a transaction as an internal transfer or card offset ONLY
+    when its exact opposite-amount partner exists in SpendLedger.
     """
-    pfc = tx.get("personal_finance_category") or {}
-    primary = str(pfc.get("primary") or "").upper()
-    detailed = str(pfc.get("detailed") or "").upper()
-
-    # Payroll / interest / direct deposits (inflows) are not spending.
-    if primary == "INCOME":
-        return True
-
-    # Credit card payments (both the checking outflow and the credit card inflow).
-    if "CREDIT_CARD_PAYMENT" in detailed:
-        return True
-
-    # Incoming transfers or internal bank-to-bank transfers (unless P2P outflow).
-    if primary == "TRANSFER_IN":
-        return True
-    if primary == "TRANSFER_OUT" and payment_channel not in ("zelle", "venmo", "check"):
-        if "ACCOUNT_TRANSFER" in detailed or "SAVINGS" in detailed or "INVESTMENT" in detailed:
-            return True
-
-    # Large inflows on checking accounts that aren't card refunds.
-    if amount < 0 and primary in ("TRANSFER_IN", "LOAN_PAYMENTS"):
-        return True
-
+    _ = (tx, payment_channel, amount)
     return False
 
 

@@ -133,6 +133,36 @@ export interface CategoryBadge {
   color: string;
 }
 
+export type TransferMatchType =
+  | 'cross_account'
+  | 'same_card_offset'
+  | 'same_account_offset'
+  | 'manual'
+  | '';
+
+export interface TransferPartnerSummary {
+  id: string;
+  date: string;
+  merchant_name: string;
+  amount: number;
+  account_name: string;
+  account_mask: string;
+  institution_name: string;
+}
+
+export interface TransferCandidate extends TransferPartnerSummary {
+  exact_amount_match: boolean;
+  days_apart: number;
+}
+
+export interface ReconcileTransfersResult {
+  cross_account_pairs: number;
+  same_card_offset_pairs: number;
+  same_account_offset_pairs: number;
+  total_pairs: number;
+  cleared: number;
+}
+
 export interface Transaction {
   id: string;
   account_id: string;
@@ -156,6 +186,10 @@ export interface Transaction {
   user_note: string;
   is_pending: boolean;
   is_transfer: boolean;
+  transfer_pair_id?: string | null;
+  transfer_match_type?: TransferMatchType;
+  transfer_locked?: boolean;
+  transfer_partner?: TransferPartnerSummary | null;
 }
 
 export interface TransactionListResponse {

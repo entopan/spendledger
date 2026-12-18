@@ -99,14 +99,15 @@ ACCOUNT_MONTHLY_TEMPLATES: dict[str, list[TemplateRow]] = {
         ("check_yard", 19, "Check #1042 — Landscaping", "CHECK #1042 CLEARED", 135.00, "check", "Home", "CHK-DEBIT", "GENERAL_SERVICES_CHECK", 18, False),
         ("zelle_tutor", 23, "Zelle — Mike Handyman", "ZELLE PAYMENT TO MIKE R. REPAIR", 95.00, "zelle", "Home", "P2P-ZELLE", "TRANSFER_OUT_ACCOUNT_TRANSFER", 30, False),
         ("venmo_misc", 26, "Venmo — Weekend Tickets", "VENMO PAYMENT 551029381", 42.00, "venmo", "Other", "P2P-VENMO", "TRANSFER_OUT_VENMO", 15, False),
-        ("cc_pay_1", 15, "Atlas Card AutoPay", "ONLINE PAYMENT TO ATLAS CARD 4821", 1650.00, "ach", "Other", "ACH-CCPAY", "LOAN_PAYMENTS_CREDIT_CARD_PAYMENT", 96, True),
-        ("cc_pay_2", 20, "Meridian Card Payment", "ACH PAYMENT MERIDIAN GOLD 1008", 1120.00, "ach", "Other", "ACH-CCPAY", "LOAN_PAYMENTS_CREDIT_CARD_PAYMENT", 96, True),
+        ("cc_pay_1", 15, "Atlas Card AutoPay", "ONLINE PAYMENT TO ATLAS CARD 4821", 1650.00, "ach", "Other", "ACH-CCPAY", "LOAN_PAYMENTS_CREDIT_CARD_PAYMENT", 96, False),
+        ("cc_pay_2", 20, "Meridian Card Payment", "ACH PAYMENT MERIDIAN GOLD 1008", 1120.00, "ach", "Other", "ACH-CCPAY", "LOAN_PAYMENTS_CREDIT_CARD_PAYMENT", 96, False),
     ],
     "mock_acc_atlas_card": [
         ("tjs_1", 2, "Trader Joe's", "TRADER JOE S #142 SAN FRANCISCO CA", 88.45, "card", "Groceries", "MCC-5411", "FOOD_AND_DRINK_GROCERIES", 91, False),
         ("coffee_1", 4, "Blue Bottle Coffee", "BLUE BOTTLE COFFEE MARKET ST", 12.75, "card", "Restaurants", "MCC-5814", "FOOD_AND_DRINK_COFFEE", 84, False),
         ("amazon_1", 8, "Amazon Marketplace", "AMZN MKTP US*2K81A90", 67.90, "card", "Shopping", "MCC-5942", "GENERAL_MERCHANDISE_ONLINE_MARKETPLACES", 46, False),
         ("tjs_2", 12, "Whole Foods Market", "WHOLEFDS MKT 10294", 118.20, "card", "Groceries", "MCC-5411", "FOOD_AND_DRINK_GROCERIES", 92, False),
+        ("cc_pay_1_in", 16, "Payment Thank You — Atlas Checking", "ONLINE PAYMENT - THANK YOU", -1650.00, "ach", "Other", "ACH-CCPAY", "LOAN_PAYMENTS_CREDIT_CARD_PAYMENT", 96, False),
         ("lyft_1", 16, "Lyft", "LYFT *RIDE TUE 6PM", 28.40, "card", "Travel", "MCC-4121", "TRANSPORTATION_TAXIS_AND_RIDE_SHARES", 78, False),
         ("target_1", 21, "Target", "TARGET T-2194 HOUSEHOLD", 74.15, "card", "Shopping", "MCC-5311", "GENERAL_MERCHANDISE_SUPERSTORES", 42, False),
         ("gym", 24, "Equinox Fitness", "RECURRING CARD CHARGE EQUINOX", 185.00, "card", "Other", "MCC-7997", "PERSONAL_CARE_GYMS_AND_FITNESS_CENTERS", 64, False),
@@ -118,6 +119,7 @@ ACCOUNT_MONTHLY_TEMPLATES: dict[str, list[TemplateRow]] = {
         ("costco", 10, "Costco Wholesale", "COSTCO WHSE #0471", 196.35, "card", "Groceries", "MCC-5300", "GENERAL_MERCHANDISE_SUPERSTORES", 48, False),
         ("bistro", 15, "Nopa Bistro", "TST* NOPA RESTAURANT", 124.80, "card", "Restaurants", "MCC-5812", "FOOD_AND_DRINK_RESTAURANT", 90, False),
         ("tjs_m", 18, "Trader Joe's", "TRADER JOE S #088", 79.10, "card", "Groceries", "MCC-5411", "FOOD_AND_DRINK_GROCERIES", 92, False),
+        ("cc_pay_2_in", 21, "Payment Thank You — Atlas Checking", "ONLINE PAYMENT - THANK YOU", -1120.00, "ach", "Other", "ACH-CCPAY", "LOAN_PAYMENTS_CREDIT_CARD_PAYMENT", 96, False),
         ("sushi", 22, "Omakase Kitchen", "TST* OMAKASE KITCHEN", 92.40, "card", "Restaurants", "MCC-5812", "FOOD_AND_DRINK_RESTAURANT", 88, False),
         ("bakery", 25, "Tartine Bakery", "SQ *TARTINE BAKERY", 26.75, "card", "Restaurants", "MCC-5462", "FOOD_AND_DRINK_COFFEE", 72, False),
     ],
@@ -215,7 +217,11 @@ class MockPlaidProvider(BankSyncProvider):
                         if key == "check_yard" and month_offset % 2 == 1:
                             continue
 
-                        amount = base_amt if key in ("rent", "gym", "netflix") else round(base_amt * variance, 2)
+                        amount = (
+                            base_amt
+                            if key in ("rent", "gym", "netflix", "cc_pay_1", "cc_pay_1_in", "cc_pay_2", "cc_pay_2_in")
+                            else round(base_amt * variance, 2)
+                        )
                         is_pending = (today - tx_date).days <= 1 and acc.type == "credit"
                         posted_date = None if is_pending else (tx_date + timedelta(days=1)).isoformat()
 

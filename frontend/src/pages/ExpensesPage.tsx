@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Calendar, Loader2, Plus, ReceiptText, RefreshCw, Search, X } from 'lucide-react';
-import { api, formatCurrency, formatFullDateHeader } from '../api/client';
+import { Calendar, Link2, Loader2, Plus, ReceiptText, RefreshCw, Search, X } from 'lucide-react';
+import { api, formatCurrency, formatFullDateHeader, formatShortDate } from '../api/client';
 import { MerchantAvatar } from '../components/MerchantAvatar';
 import { TransactionSheet } from '../components/TransactionSheet';
 import type {
@@ -709,7 +709,25 @@ export function ExpensesPage({
                         <div className="tx-merchant">
                           <span>{tx.merchant_name}</span>
                           {tx.is_pending && <span className="pill pill-pending">Pending</span>}
-                          {tx.is_transfer && <span className="pill pill-transfer">Transfer</span>}
+                          {tx.is_transfer && (
+                            <span
+                              className={`pill ${
+                                tx.transfer_partner ? 'pill-paired' : 'pill-transfer'
+                              }`}
+                            >
+                              {tx.transfer_partner && <Link2 size={11} />}
+                              <span>
+                                {tx.transfer_match_type === 'same_card_offset' ||
+                                tx.transfer_match_type === 'same_account_offset'
+                                  ? 'Paired Offset'
+                                  : tx.transfer_match_type === 'cross_account'
+                                    ? 'Paired Transfer'
+                                    : tx.transfer_partner
+                                      ? 'Paired'
+                                      : 'Transfer'}
+                              </span>
+                            </span>
+                          )}
                         </div>
                         <div className="tx-meta">
                           <span>
@@ -738,6 +756,16 @@ export function ExpensesPage({
                             </span>
                           )}
                         </div>
+                        {tx.transfer_partner && (
+                          <div className="tx-pair-hint">
+                            <Link2 size={11} />
+                            <span>
+                              Paired with {tx.transfer_partner.merchant_name} (
+                              {formatCurrency(tx.transfer_partner.amount)} ·{' '}
+                              {formatShortDate(tx.transfer_partner.date)})
+                            </span>
+                          </div>
+                        )}
                         {tx.user_note && <div className="tx-note">{tx.user_note}</div>}
                       </div>
                     </div>

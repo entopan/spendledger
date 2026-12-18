@@ -188,6 +188,33 @@ class CategoryBadge(BaseModel):
     color: str
 
 
+class TransferPartnerSummary(BaseModel):
+    id: str
+    date: str
+    merchant_name: str
+    amount: float
+    account_name: str
+    account_mask: str
+    institution_name: str
+
+
+class TransferCandidateOut(TransferPartnerSummary):
+    exact_amount_match: bool = False
+    days_apart: int = 0
+
+
+class PairTransferRequest(BaseModel):
+    partner_tx_id: str = Field(min_length=1, max_length=80)
+
+
+class ReconcileTransfersResponse(BaseModel):
+    cross_account_pairs: int
+    same_card_offset_pairs: int
+    same_account_offset_pairs: int
+    total_pairs: int
+    cleared: int
+
+
 class TransactionOut(BaseModel):
     id: str
     account_id: str
@@ -211,6 +238,10 @@ class TransactionOut(BaseModel):
     user_note: str
     is_pending: bool
     is_transfer: bool
+    transfer_pair_id: str | None = None
+    transfer_match_type: str = ""
+    transfer_locked: bool = False
+    transfer_partner: TransferPartnerSummary | None = None
 
 
 class TransactionUpdate(BaseModel):

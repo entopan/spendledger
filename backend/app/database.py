@@ -116,10 +116,19 @@ CREATE TABLE IF NOT EXISTS transactions (
     user_note TEXT NOT NULL DEFAULT '',
     is_pending INTEGER NOT NULL DEFAULT 0,
     is_transfer INTEGER NOT NULL DEFAULT 0,
+    transfer_pair_id TEXT,
+    transfer_match_type TEXT NOT NULL DEFAULT '',
+    transfer_locked INTEGER NOT NULL DEFAULT 0,
+    CHECK (transfer_pair_id IS NULL OR transfer_pair_id != id),
     UNIQUE (account_id, provider_tx_id),
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
     FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE,
     FOREIGN KEY (category_id) REFERENCES categories(id)
+);
+
+CREATE TABLE IF NOT EXISTS app_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS merchant_rules (
@@ -163,6 +172,9 @@ CREATE INDEX IF NOT EXISTS idx_tx_user_date ON transactions(user_id, date DESC);
 CREATE INDEX IF NOT EXISTS idx_tx_account ON transactions(account_id);
 CREATE INDEX IF NOT EXISTS idx_tx_category ON transactions(category_id);
 CREATE INDEX IF NOT EXISTS idx_tx_user_confidence ON transactions(user_id, category_confidence);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_tx_unique_transfer_pair
+    ON transactions(user_id, transfer_pair_id)
+    WHERE transfer_pair_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_swipe_user ON swipe_history(user_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_recurring_user ON recurring_overrides(user_id, status);
 """
@@ -179,6 +191,9 @@ TX_MIGRATION_COLUMNS = [
     ("category_confidence", "INTEGER NOT NULL DEFAULT 50"),
     ("rejected_category_ids", "TEXT NOT NULL DEFAULT '[]'"),
     ("last_reviewed_at", "TEXT"),
+    ("transfer_pair_id", "TEXT"),
+    ("transfer_match_type", "TEXT NOT NULL DEFAULT ''"),
+    ("transfer_locked", "INTEGER NOT NULL DEFAULT 0"),
 ]
 
 
@@ -524,6 +539,39 @@ def init_db(db_path: str | None = None) -> None:
     _migrate_single_user_to_multi_user(target)
 
     with get_db(str(target)) as conn:
+        # Ensure any newly added columns exist on existing tables BEFORE SCHEMA_SQL creates indexes on them.
+        if _table_exists(conn, "institutions"):
+            existing_inst_cols = _table_columns(conn, "institutions")
+            for col_name, col_def in INST_MIGRATION_COLUMNS:
+                if col_name not in existing_inst_cols:
+                    conn.execute(f"ALTER TABLE institutions ADD COLUMN {col_name} {col_def}")
+
+        if _table_exists(conn, "transactions"):
+            existing_tx_cols = _table_columns(conn, "transactions")
+            for col_name, col_def in TX_MIGRATION_COLUMNS:
+                if col_name not in existing_tx_cols:
+                    conn.execute(f"ALTER TABLE transactions ADD COLUMN {col_name} {col_def}")
+            # Replace any legacy non-unique pair index and clear duplicate/self pointers
+            # before SCHEMA_SQL creates the strict UNIQUE partial index.
+            conn.execute("DROP INDEX IF EXISTS idx_tx_transfer_pair")
+            conn.execute(
+                """
+                UPDATE transactions
+                SET is_transfer = 0, transfer_pair_id = NULL, transfer_match_type = '', transfer_locked = 0
+                WHERE transfer_pair_id IS NOT NULL
+                  AND (
+                    transfer_pair_id = id
+                    OR (user_id, transfer_pair_id) IN (
+                        SELECT user_id, transfer_pair_id
+                        FROM transactions
+                        WHERE transfer_pair_id IS NOT NULL
+                        GROUP BY user_id, transfer_pair_id
+                        HAVING COUNT(*) > 1
+                    )
+                  )
+                """
+            )
+
         conn.executescript(SCHEMA_SQL)
         ensure_owner_user(conn)
 
@@ -544,4 +592,20 @@ def init_db(db_path: str | None = None) -> None:
             conn.execute(
                 "UPDATE institutions SET provider_access_token = ? WHERE id = ?",
                 (encrypt_secret(row["provider_access_token"]), row["id"]),
+            )
+
+        # One-time upgrade reconciliation: re-evaluate already-synced transactions under
+        # Option B rigid paired internal transfers (cross-account ±7d & same-card offset 30d).
+        migrated = conn.execute(
+            "SELECT value FROM app_meta WHERE key = 'rigid_transfer_pairing_v1'"
+        ).fetchone()
+        if migrated is None:
+            from app.services.transfers import reconcile_transfer_pairs
+
+            user_rows = conn.execute("SELECT id FROM users").fetchall()
+            for u_row in user_rows:
+                reconcile_transfer_pairs(conn, str(u_row["id"]))
+            conn.execute(
+                "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('rigid_transfer_pairing_v1', ?)",
+                (_utc_now_iso(),),
             )

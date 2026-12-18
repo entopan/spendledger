@@ -3,6 +3,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from app.database import get_db
 from app.models import (
     CategoryBadge,
+    PairTransferRequest,
+    ReconcileTransfersResponse,
     RecoverSwipeResponse,
     ReviewCardOut,
     ReviewQueueResponse,
@@ -11,6 +13,8 @@ from app.models import (
     TransactionListResponse,
     TransactionOut,
     TransactionUpdate,
+    TransferCandidateOut,
+    TransferPartnerSummary,
 )
 from app.security import CurrentUser, get_current_user
 from app.services.categorization import (
@@ -20,6 +24,14 @@ from app.services.categorization import (
     normalize_merchant_key,
     parse_rejected_ids,
     recover_last_swipe,
+)
+from app.services.transfers import (
+    TransferPairConflictError,
+    find_pair_candidates,
+    pair_transactions_manually,
+    reconcile_transfer_pairs,
+    set_manual_transfer_flag,
+    unpair_transaction,
 )
 
 router = APIRouter(prefix="/api/transactions", tags=["transactions"])
@@ -32,15 +44,37 @@ TX_JOIN_SELECT = """
         a.type AS account_type,
         i.name AS institution_name,
         c.name AS category_name,
-        c.color AS category_color
+        c.color AS category_color,
+        pt.id AS partner_id,
+        pt.date AS partner_date,
+        pt.merchant_name AS partner_merchant_name,
+        pt.amount AS partner_amount,
+        pa.name AS partner_account_name,
+        pa.mask AS partner_account_mask,
+        pi.name AS partner_institution_name
     FROM transactions t
     JOIN accounts a ON a.id = t.account_id
     JOIN institutions i ON i.id = a.institution_id
     JOIN categories c ON c.id = t.category_id
+    LEFT JOIN transactions pt ON pt.id = t.transfer_pair_id AND pt.user_id = t.user_id
+    LEFT JOIN accounts pa ON pa.id = pt.account_id
+    LEFT JOIN institutions pi ON pi.id = pa.institution_id
 """
 
 
 def _row_to_tx(r) -> TransactionOut:
+    partner: TransferPartnerSummary | None = None
+    if r["partner_id"] is not None:
+        partner = TransferPartnerSummary(
+            id=r["partner_id"],
+            date=r["partner_date"],
+            merchant_name=r["partner_merchant_name"],
+            amount=round(float(r["partner_amount"]), 2),
+            account_name=r["partner_account_name"],
+            account_mask=r["partner_account_mask"],
+            institution_name=r["partner_institution_name"],
+        )
+
     return TransactionOut(
         id=r["id"],
         account_id=r["account_id"],
@@ -64,6 +98,10 @@ def _row_to_tx(r) -> TransactionOut:
         user_note=r["user_note"],
         is_pending=bool(r["is_pending"]),
         is_transfer=bool(r["is_transfer"]),
+        transfer_pair_id=r["transfer_pair_id"],
+        transfer_match_type=r["transfer_match_type"] or "",
+        transfer_locked=bool(r["transfer_locked"]),
+        transfer_partner=partner,
     )
 
 
@@ -355,6 +393,79 @@ def list_transactions(
     )
 
 
+@router.post("/reconcile-transfers", response_model=ReconcileTransfersResponse)
+def reconcile_transfers_endpoint(current_user: CurrentUser = Depends(get_current_user)):
+    """Re-run rigid paired transfer reconciliation across all unlocked transactions."""
+    with get_db() as conn:
+        counts = reconcile_transfer_pairs(conn, current_user.id)
+    return ReconcileTransfersResponse(**counts)
+
+
+@router.get("/{tx_id}/pair-candidates", response_model=list[TransferCandidateOut])
+def get_pair_candidates(
+    tx_id: str,
+    limit: int = Query(default=15, ge=1, le=50),
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    """Return ranked opposite-sign candidate transactions to pair with `tx_id`."""
+    with get_db() as conn:
+        try:
+            candidates = find_pair_candidates(conn, current_user.id, tx_id, limit=limit)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return [TransferCandidateOut(**item) for item in candidates]
+
+
+@router.post("/{tx_id}/pair", response_model=TransactionOut)
+def pair_transaction_endpoint(
+    tx_id: str,
+    payload: PairTransferRequest,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    """Manually pair two unpaired transactions into a locked 1-to-1 transfer / offset pair."""
+    import sqlite3
+
+    with get_db() as conn:
+        try:
+            pair_transactions_manually(conn, current_user.id, tx_id, payload.partner_tx_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except TransferPairConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except sqlite3.IntegrityError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail="One of these transactions is already paired with another transaction.",
+            ) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        row = conn.execute(
+            f"{TX_JOIN_SELECT} WHERE t.id = ? AND t.user_id = ?",
+            (tx_id, current_user.id),
+        ).fetchone()
+        return _row_to_tx(row)
+
+
+@router.post("/{tx_id}/unpair", response_model=TransactionOut)
+def unpair_transaction_endpoint(
+    tx_id: str,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    """Symmetrically unpair a transaction and its partner and lock both as non-transfers."""
+    with get_db() as conn:
+        try:
+            unpair_transaction(conn, current_user.id, tx_id, lock=True)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        row = conn.execute(
+            f"{TX_JOIN_SELECT} WHERE t.id = ? AND t.user_id = ?",
+            (tx_id, current_user.id),
+        ).fetchone()
+        return _row_to_tx(row)
+
+
 @router.patch("/{tx_id}", response_model=TransactionOut)
 def update_transaction(
     tx_id: str,
@@ -385,9 +496,6 @@ def update_transaction(
         if payload.user_note is not None:
             updates.append("user_note = ?")
             params.append(payload.user_note.strip())
-        if payload.is_transfer is not None:
-            updates.append("is_transfer = ?")
-            params.append(1 if payload.is_transfer else 0)
         if payload.merchant_name is not None:
             updates.append("merchant_name = ?")
             params.append(payload.merchant_name.strip())
@@ -397,6 +505,9 @@ def update_transaction(
                 f"UPDATE transactions SET {', '.join(updates)} WHERE id = ? AND user_id = ?",
                 [*params, tx_id, current_user.id],
             )
+
+        if payload.is_transfer is not None:
+            set_manual_transfer_flag(conn, current_user.id, tx_id, payload.is_transfer)
 
         row = conn.execute(
             f"{TX_JOIN_SELECT} WHERE t.id = ? AND t.user_id = ?",

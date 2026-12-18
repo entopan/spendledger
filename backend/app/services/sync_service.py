@@ -10,6 +10,7 @@ from app.providers.mock_plaid import MockPlaidProvider
 from app.providers.plaid_live import PlaidAPIError, PlaidLiveProvider
 from app.security import decrypt_secret, encrypt_secret
 from app.services.categorization import compute_initial_confidence, normalize_merchant_key
+from app.services.transfers import reconcile_transfer_pairs
 
 KEYWORD_RULES: list[tuple[tuple[str, ...], str]] = [
     (("trader joe", "whole foods", "wholefds", "costco", "market", "grocery", "safeway"), "Groceries"),
@@ -241,6 +242,9 @@ def _apply_sync_batch(
                 "UPDATE accounts SET current_balance = ? WHERE id = ? AND user_id = ?",
                 (round(new_balance, 2), local_acc_id, user_id),
             )
+
+    # Rigid 1-to-1 transfer & same-card perk/refund pairing across all user accounts.
+    reconcile_transfer_pairs(conn, user_id)
 
     synced_at = _utc_now_iso()
     conn.execute(
@@ -500,4 +504,6 @@ def unlink_institution_record(
         "DELETE FROM institutions WHERE id = ? AND user_id = ?",
         (institution_id, user_id),
     )
+    # Clear any orphaned transfer halves whose partner belonged to the unlinked institution.
+    reconcile_transfer_pairs(conn, user_id)
     return True
