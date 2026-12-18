@@ -4,10 +4,15 @@ import type {
   AppConfigStatus,
   AuthStatus,
   AvailableInstitution,
+  CardPerkTemplate,
   Category,
   Institution,
   LinkBankResponse,
   OtpRequestResponse,
+  PerkCadence,
+  PerkMatchSign,
+  PerksDashboardResponse,
+  PerkTrackingMode,
   PeriodKey,
   PlaidCompleteResponse,
   PlaidLinkTokenResponse,
@@ -293,6 +298,113 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ merchant_key, status }),
     }),
+
+  getPerkTemplates: () => request<CardPerkTemplate[]>('/api/perks/templates'),
+
+  getPerks: () => request<PerksDashboardResponse>('/api/perks'),
+
+  createPerkCard: (payload: {
+    template_id: string;
+    card_name?: string;
+    issuer?: string;
+    account_id?: string | null;
+    annual_fee?: number;
+    renewal_month?: number;
+    renewal_day?: number;
+    card_color?: string;
+  }) =>
+    request<PerksDashboardResponse>('/api/perks/cards', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updatePerkCard: (
+    profileId: string,
+    payload: {
+      card_name?: string;
+      issuer?: string;
+      account_id?: string | null;
+      clear_account?: boolean;
+      annual_fee?: number;
+      renewal_month?: number;
+      renewal_day?: number;
+      card_color?: string;
+    }
+  ) =>
+    request<PerksDashboardResponse>(`/api/perks/cards/${encodeURIComponent(profileId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  deletePerkCard: (profileId: string) =>
+    request<PerksDashboardResponse>(`/api/perks/cards/${encodeURIComponent(profileId)}`, {
+      method: 'DELETE',
+    }),
+
+  createCardPerk: (
+    profileId: string,
+    payload: {
+      name: string;
+      description?: string;
+      amount: number;
+      december_bonus_amount?: number;
+      cadence: PerkCadence;
+      multi_year_interval?: number;
+      tracking_mode: PerkTrackingMode;
+      match_keywords?: string[];
+      match_sign?: PerkMatchSign;
+    }
+  ) =>
+    request<PerksDashboardResponse>(
+      `/api/perks/cards/${encodeURIComponent(profileId)}/perks`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  updateCardPerk: (
+    perkId: string,
+    payload: {
+      name?: string;
+      description?: string;
+      amount?: number;
+      december_bonus_amount?: number;
+      cadence?: PerkCadence;
+      multi_year_interval?: number;
+      tracking_mode?: PerkTrackingMode;
+      match_keywords?: string[];
+      match_sign?: PerkMatchSign;
+      is_active?: boolean;
+    }
+  ) =>
+    request<PerksDashboardResponse>(`/api/perks/items/${encodeURIComponent(perkId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteCardPerk: (perkId: string) =>
+    request<PerksDashboardResponse>(`/api/perks/items/${encodeURIComponent(perkId)}`, {
+      method: 'DELETE',
+    }),
+
+  setPerkUsage: (
+    perkId: string,
+    payload: {
+      period_key?: string;
+      is_marked_used?: boolean;
+      manual_amount?: number | null;
+      note?: string;
+      clear_override?: boolean;
+    }
+  ) =>
+    request<PerksDashboardResponse>(
+      `/api/perks/items/${encodeURIComponent(perkId)}/usage`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }
+    ),
 };
 
 export function formatCurrency(amount: number): string {

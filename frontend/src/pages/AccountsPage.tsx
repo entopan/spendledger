@@ -2,11 +2,13 @@ import { useState } from 'react';
 import {
   AlertTriangle,
   Building2,
+  ChevronRight,
   Link2,
   Mail,
   Plus,
   RefreshCw,
   Shield,
+  Tag,
   Trash2,
   Users,
 } from 'lucide-react';
@@ -17,9 +19,11 @@ import type { AppConfigStatus, AuthUser, Institution, SyncResult } from '../type
 interface AccountsPageProps {
   institutions: Institution[];
   configStatus: AppConfigStatus | null;
+  categoryCount?: number;
   authEnabled?: boolean;
   currentUser?: AuthUser | null;
   onOpenUsersAdmin?: () => void;
+  onOpenCategories?: () => void;
   onOpenLinkModal: () => void;
   onRepairInstitution: (inst: Institution) => void;
   onSynced: (res: SyncResult) => void;
@@ -31,9 +35,11 @@ interface AccountsPageProps {
 export function AccountsPage({
   institutions,
   configStatus,
+  categoryCount = 0,
   authEnabled = false,
   currentUser = null,
   onOpenUsersAdmin,
+  onOpenCategories,
   onOpenLinkModal,
   onRepairInstitution,
   onSynced,
@@ -127,6 +133,30 @@ export function AccountsPage({
             </button>
           )}
         </div>
+      )}
+
+      {onOpenCategories && (
+        <button
+          id="accounts-manage-categories-btn"
+          type="button"
+          className="account-settings-shortcut"
+          onClick={onOpenCategories}
+        >
+          <span className="account-settings-shortcut-left">
+            <span className="account-settings-icon" aria-hidden="true">
+              <Tag size={15} />
+            </span>
+            <span>
+              <strong>Spending Categories</strong>
+              <span className="account-settings-sub">
+                {categoryCount > 0
+                  ? `${categoryCount} categories • Add, recolor, or remove`
+                  : 'Manage spending categories & colors'}
+              </span>
+            </span>
+          </span>
+          <ChevronRight size={16} style={{ color: 'var(--ink-muted)', flexShrink: 0 }} />
+        </button>
       )}
 
       {institutions.length === 0 ? (

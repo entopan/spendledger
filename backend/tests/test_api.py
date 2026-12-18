@@ -2604,3 +2604,210 @@ def test_quick_confirm_same_merchant_count_and_choices(client: TestClient):
     assert philz_after["other_expense_count"] == 3
     assert philz_after["other_unconfirmed_or_different_count"] == 0
 
+
+def test_credit_card_perks_hybrid_tracking_and_roi(client: TestClient):
+    """Verify preset templates (Amex Platinum, CSP, Bilt), hybrid auto-matching including
+    paired same_card_offset credits, December Uber Cash bonus, anniversary windows,
+    manual Mark Used / partial / Undo overrides, expiring-soon alerts, and Annual Fee ROI."""
+    from app.database import get_db
+
+    # 1. Templates include Amex Platinum, Chase Sapphire Preferred, Bilt tiers, and Custom
+    tpl_res = client.get("/api/perks/templates")
+    assert tpl_res.status_code == 200
+    tpl_ids = {t["template_id"] for t in tpl_res.json()}
+    assert {"amex_platinum", "chase_sapphire_preferred", "bilt_obsidian", "bilt_palladium", "bilt_blue", "custom"}.issubset(tpl_ids)
+
+    cats = {c["name"]: c["id"] for c in client.get("/api/categories").json()}
+    cat_other = cats["Other"]
+
+    with get_db() as conn:
+        conn.execute(
+            """
+            INSERT INTO institutions (
+                id, user_id, provider_item_id, provider_institution_id, name,
+                provider_type, status, created_at
+            )
+            VALUES
+                ('inst_amex', 'usr_owner', 'item_amex', 'ins_amex', 'American Express', 'plaid', 'connected', '2026-01-01T00:00:00Z'),
+                ('inst_chase', 'usr_owner', 'item_chase', 'ins_chase', 'Chase', 'plaid', 'connected', '2026-01-01T00:00:00Z')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO accounts (
+                id, user_id, institution_id, provider_account_id, name, mask, type, subtype, current_balance
+            )
+            VALUES
+                ('acc_amex_plat', 'usr_owner', 'inst_amex', 'pa_plat', 'Platinum Card', '1008', 'credit', 'credit card', 1200.0),
+                ('acc_csp', 'usr_owner', 'inst_chase', 'pa_csp', 'Sapphire Preferred', '4412', 'credit', 'credit card', 350.0)
+            """
+        )
+        # Seed Amex Platinum transactions:
+        # - Paired same_card_offset CLEAR charge (+209) + credit (-209) -> credit MUST count as $209 redeemed!
+        # - Normal statement credits: Digital Entertainment (-25 in Nov and -25 in Dec), partial Resy credit (-45 in Q4),
+        #   and an Amex Autopay cross_account payment (-1200) that MUST be ignored even if text mentions something generic.
+        # Seed CSP transaction:
+        # - Chase Travel hotel credit (-100) on 2026-05-10 (within anniversary year Mar 15, 2026 - Mar 14, 2027)
+        tx_rows = [
+            ("tx_pk_clr_chg", "acc_amex_plat", "2026-12-10", "CLEAR ME", "CLEAR ME ANNUAL", 209.00, 1, "same_card_offset", "tx_pk_clr_crd"),
+            ("tx_pk_clr_crd", "acc_amex_plat", "2026-12-12", "AMEX CLEAR CREDIT", "AMEX CLEAR+ STATEMENT CREDIT", -209.00, 1, "same_card_offset", "tx_pk_clr_chg"),
+            ("tx_pk_dig_nov", "acc_amex_plat", "2026-11-18", "AMEX DIGITAL ENTERTAINMENT", "NYTIMES DIGITAL CREDIT", -25.00, 0, "", None),
+            ("tx_pk_dig_dec", "acc_amex_plat", "2026-12-14", "AMEX DIGITAL ENTERTAINMENT", "DISNEY+ DIGITAL CREDIT", -25.00, 0, "", None),
+            ("tx_pk_resy_q4", "acc_amex_plat", "2026-11-22", "AMEX RESY CREDIT", "RESY DINING STATEMENT CREDIT", -45.00, 0, "", None),
+            ("tx_pk_autopay", "acc_amex_plat", "2026-12-05", "AMEX AUTOPAY", "AUTOPAY PAYMENT THANK YOU CLEAR", -1200.00, 1, "cross_account", None),
+            ("tx_pk_csp_htl", "acc_csp", "2026-05-10", "CHASE TRAVEL HOTEL CREDIT", "ANNUAL HOTEL CREDIT CHASE TRAVEL", -100.00, 0, "", None),
+        ]
+        for tid, acc, dt, merch, raw, amt, is_tr, mtype, pair_id in tx_rows:
+            conn.execute(
+                """
+                INSERT INTO transactions (
+                    id, user_id, account_id, provider_tx_id, date, posted_date,
+                    merchant_name, raw_description, amount, payment_channel,
+                    category_id, category_confidence, is_pending, is_transfer,
+                    transfer_match_type, transfer_pair_id
+                )
+                VALUES (?, 'usr_owner', ?, ?, ?, ?, ?, ?, ?, 'card', ?, 100, 0, ?, ?, ?)
+                """,
+                (tid, acc, f"p_{tid}", dt, dt, merch, raw, amt, cat_other, is_tr, mtype, pair_id),
+            )
+
+    # 2. Enroll Amex Platinum linked to acc_amex_plat and CSP linked to acc_csp (renewal Mar 15)
+    r1 = client.post(
+        "/api/perks/cards?as_of=2026-12-18",
+        json={"template_id": "amex_platinum", "account_id": "acc_amex_plat"},
+    )
+    assert r1.status_code == 201
+    r2 = client.post(
+        "/api/perks/cards?as_of=2026-12-18",
+        json={
+            "template_id": "chase_sapphire_preferred",
+            "account_id": "acc_csp",
+            "renewal_month": 3,
+            "renewal_day": 15,
+        },
+    )
+    assert r2.status_code == 201
+    dash = r2.json()
+
+    assert dash["total_annual_fees"] == 990.0  # 895 + 95
+    cards_by_tpl = {c["template_id"]: c for c in dash["cards"]}
+    plat = cards_by_tpl["amex_platinum"]
+    csp = cards_by_tpl["chase_sapphire_preferred"]
+
+    plat_perks = {p["name"]: p for p in plat["perks"]}
+    csp_perks = {p["name"]: p for p in csp["perks"]}
+
+    # CLEAR+ auto-matched the paired same_card_offset credit (-$209 of $219 allowance -> partial)
+    clear_p = plat_perks["CLEAR+ Membership Credit"]
+    assert clear_p["auto_matched_amount"] == 209.0
+    assert clear_p["used_amount"] == 209.0
+    assert clear_p["remaining_amount"] == 10.0
+    assert clear_p["status"] == "partial"
+    assert clear_p["usage_source"] == "auto"
+    assert len(clear_p["matched_transactions"]) == 1
+    assert clear_p["matched_transactions"][0]["is_paired_offset"] is True
+
+    # Digital Entertainment matched BOTH Nov ($25) and Dec ($25) -> current cycle $25 used, YTD $50!
+    dig_p = plat_perks["Digital Entertainment Credit"]
+    assert dig_p["used_amount"] == 25.0
+    assert dig_p["status"] == "used"
+    assert dig_p["ytd_redeemed"] == 50.0
+
+    # Resy Q4 partial credit ($45 of $100) + expiring soon (13 days left until Dec 31!)
+    resy_p = plat_perks["Resy Dining Credit"]
+    assert resy_p["used_amount"] == 45.0
+    assert resy_p["remaining_amount"] == 55.0
+    assert resy_p["status"] == "partial"
+    assert resy_p["is_expiring_soon"] is True
+    assert resy_p["days_remaining"] == 13
+
+    # Uber Cash December bonus ($15 + $20 bonus = $35 in December!)
+    uber_p = plat_perks["Uber Cash"]
+    assert uber_p["allowance"] == 35.0
+    assert uber_p["period_key"] == "2026-12"
+    assert uber_p["used_amount"] == 0.0
+    assert uber_p["is_expiring_soon"] is True
+
+    # Verify November check gives $15 allowance (no Dec bonus)
+    nov_dash = client.get("/api/perks?as_of=2026-11-10").json()
+    nov_plat = next(c for c in nov_dash["cards"] if c["template_id"] == "amex_platinum")
+    nov_uber = next(p for p in nov_plat["perks"] if p["name"] == "Uber Cash")
+    assert nov_uber["allowance"] == 15.0
+
+    # CSP Anniversary Hotel Credit auto-matched $100 within Mar 15 2026 - Mar 14 2027
+    csp_hotel = csp_perks["Chase Travel Hotel Credit"]
+    assert csp_hotel["period_key"] == "anniv:2026-03-15"
+    assert csp_hotel["used_amount"] == 100.0
+    assert csp_hotel["status"] == "used"
+    assert csp["ytd_redeemed"] == 100.0
+    assert csp["net_value"] == 5.0  # $100 redeemed - $95 fee
+
+    # 3. 1-tap Manual Mark Used on Uber Cash ($35), then partial amount ($18), then Undo (clear_override)
+    mark_res = client.put(
+        f"/api/perks/items/{uber_p['id']}/usage?as_of=2026-12-18",
+        json={"is_marked_used": True, "note": "Used on Uber Eats"},
+    )
+    assert mark_res.status_code == 200
+    plat_after_mark = next(c for c in mark_res.json()["cards"] if c["template_id"] == "amex_platinum")
+    uber_after_mark = next(p for p in plat_after_mark["perks"] if p["id"] == uber_p["id"])
+    assert uber_after_mark["used_amount"] == 35.0
+    assert uber_after_mark["status"] == "used"
+    assert uber_after_mark["usage_source"] == "manual"
+    assert uber_after_mark["is_expiring_soon"] is False
+    assert uber_after_mark["manual_note"] == "Used on Uber Eats"
+    # Amex Platinum YTD = 209 (CLEAR) + 50 (Digital) + 45 (Resy) + 35 (Uber) = 339.0
+    assert plat_after_mark["ytd_redeemed"] == 339.0
+    assert plat_after_mark["net_value"] == round(339.0 - 895.0, 2)
+
+    # Partial manual amount
+    part_res = client.put(
+        f"/api/perks/items/{uber_p['id']}/usage?as_of=2026-12-18",
+        json={"manual_amount": 18.0},
+    )
+    assert part_res.status_code == 200
+    uber_part = next(
+        p for c in part_res.json()["cards"] for p in c["perks"] if p["id"] == uber_p["id"]
+    )
+    assert uber_part["used_amount"] == 18.0
+    assert uber_part["remaining_amount"] == 17.0
+    assert uber_part["status"] == "partial"
+
+    # Clear override -> back to 0 available
+    clr_res = client.put(
+        f"/api/perks/items/{uber_p['id']}/usage?as_of=2026-12-18",
+        json={"clear_override": True},
+    )
+    assert clr_res.status_code == 200
+    uber_clr = next(
+        p for c in clr_res.json()["cards"] for p in c["perks"] if p["id"] == uber_p["id"]
+    )
+    assert uber_clr["used_amount"] == 0.0
+    assert uber_clr["usage_source"] == "none"
+
+    # 4. Custom perk creation, card fee update, perk disable & delete
+    add_p = client.post(
+        f"/api/perks/cards/{csp['id']}/perks?as_of=2026-12-18",
+        json={
+            "name": "Custom Dining Bonus",
+            "amount": 50.0,
+            "cadence": "annual_calendar",
+            "tracking_mode": "manual",
+        },
+    )
+    assert add_p.status_code == 201
+    custom_p = next(
+        p for c in add_p.json()["cards"] if c["id"] == csp["id"] for p in c["perks"] if p["name"] == "Custom Dining Bonus"
+    )
+
+    upd_card = client.patch(
+        f"/api/perks/cards/{plat['id']}?as_of=2026-12-18",
+        json={"annual_fee": 695.0},
+    )
+    assert upd_card.status_code == 200
+    assert next(c for c in upd_card.json()["cards"] if c["id"] == plat["id"])["annual_fee"] == 695.0
+
+    del_p = client.delete(f"/api/perks/items/{custom_p['id']}?as_of=2026-12-18")
+    assert del_p.status_code == 200
+    assert all(p["id"] != custom_p["id"] for c in del_p.json()["cards"] for p in c["perks"])
+
+

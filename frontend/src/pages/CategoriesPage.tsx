@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Plus, Trash2 } from 'lucide-react';
+import { ChevronLeft, Plus, Trash2 } from 'lucide-react';
 import { api, formatCurrency } from '../api/client';
 import type { Category } from '../types/finance';
 
@@ -7,6 +7,7 @@ interface CategoriesPageProps {
   categories: Category[];
   onCategoriesChanged: (msg: string) => void;
   onSelectCategory: (categoryId: string) => void;
+  onBack?: () => void;
 }
 
 const SWATCH_COLORS = [
@@ -25,6 +26,7 @@ export function CategoriesPage({
   categories,
   onCategoriesChanged,
   onSelectCategory,
+  onBack,
 }: CategoriesPageProps) {
   const [newName, setNewName] = useState('');
   const [newColor, setNewColor] = useState(SWATCH_COLORS[0]);
@@ -64,6 +66,17 @@ export function CategoriesPage({
     <section>
       <div className="page-header">
         <div>
+          {onBack && (
+            <button
+              id="categories-back-btn"
+              type="button"
+              className="btn-inline-back"
+              onClick={onBack}
+            >
+              <ChevronLeft size={15} />
+              <span>Accounts</span>
+            </button>
+          )}
           <h1 className="page-title">Categories</h1>
           <p className="page-subtitle">
             Organize expenses your way. Add new categories anytime as your needs evolve.

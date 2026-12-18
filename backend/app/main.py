@@ -8,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
 from app.database import init_db
-from app.routers import accounts, admin, auth, categories, recurring, summary, transactions
+from app.routers import accounts, admin, auth, categories, perks, recurring, summary, transactions
 from app.security import get_current_user
 
 
@@ -63,6 +63,7 @@ app.include_router(transactions.router, dependencies=auth_dependencies)
 app.include_router(categories.router, dependencies=auth_dependencies)
 app.include_router(summary.router, dependencies=auth_dependencies)
 app.include_router(recurring.router, dependencies=auth_dependencies)
+app.include_router(perks.router, dependencies=auth_dependencies)
 app.include_router(admin.router)
 
 

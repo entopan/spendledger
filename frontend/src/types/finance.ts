@@ -389,3 +389,126 @@ export interface RecurringSummaryResponse {
   dismissed_items: RecurringItem[];
 }
 
+export type PerkCadence =
+  | 'monthly'
+  | 'quarterly'
+  | 'semiannual'
+  | 'annual_calendar'
+  | 'annual_anniversary'
+  | 'multi_year';
+
+export type PerkTrackingMode = 'hybrid' | 'manual';
+export type PerkMatchSign = 'credit' | 'charge' | 'any';
+export type PerkStatus = 'available' | 'partial' | 'used';
+export type PerkUsageSource = 'auto' | 'manual' | 'none';
+
+export interface PerkTemplateItem {
+  name: string;
+  description: string;
+  amount: number;
+  december_bonus_amount: number;
+  cadence: PerkCadence;
+  cadence_label: string;
+  multi_year_interval: number;
+  tracking_mode: PerkTrackingMode;
+  match_keywords: string[];
+  match_sign: PerkMatchSign;
+  annual_value: number;
+}
+
+export interface CardPerkTemplate {
+  template_id: string;
+  card_name: string;
+  issuer: string;
+  annual_fee: number;
+  card_color: string;
+  tagline: string;
+  total_annual_perk_value: number;
+  perks: PerkTemplateItem[];
+}
+
+export interface PerkMatchedTransaction {
+  id: string;
+  date: string;
+  merchant_name: string;
+  amount: number;
+  credited_value: number;
+  is_paired_offset: boolean;
+}
+
+export interface CardPerk {
+  id: string;
+  profile_id: string;
+  card_name: string;
+  account_id: string | null;
+  name: string;
+  description: string;
+  amount: number;
+  december_bonus_amount: number;
+  cadence: PerkCadence;
+  cadence_label: string;
+  multi_year_interval: number;
+  tracking_mode: PerkTrackingMode;
+  match_keywords: string[];
+  match_sign: PerkMatchSign;
+  is_active: boolean;
+  sort_order: number;
+  period_key: string;
+  period_label: string;
+  period_start: string;
+  period_end: string;
+  days_remaining: number;
+  allowance: number;
+  auto_matched_amount: number;
+  manual_amount: number | null;
+  is_marked_used: boolean;
+  manual_note: string;
+  used_amount: number;
+  remaining_amount: number;
+  usage_percent: number;
+  usage_source: PerkUsageSource;
+  status: PerkStatus;
+  is_expiring_soon: boolean;
+  matched_transactions: PerkMatchedTransaction[];
+  ytd_redeemed: number;
+  annual_potential: number;
+}
+
+export interface CardPerkProfile {
+  id: string;
+  account_id: string | null;
+  account_name: string | null;
+  account_mask: string | null;
+  institution_name: string | null;
+  template_id: string;
+  card_name: string;
+  issuer: string;
+  annual_fee: number;
+  renewal_month: number;
+  renewal_day: number;
+  card_color: string;
+  active_perk_count: number;
+  used_perk_count: number;
+  expiring_soon_count: number;
+  current_cycle_available: number;
+  ytd_redeemed: number;
+  annual_potential: number;
+  net_value: number;
+  fee_offset_percent: number | null;
+  perks: CardPerk[];
+}
+
+export interface PerksDashboardResponse {
+  as_of_date: string;
+  total_annual_fees: number;
+  total_ytd_redeemed: number;
+  total_annual_potential: number;
+  total_net_value: number;
+  overall_fee_offset_percent: number | null;
+  total_available_now: number;
+  expiring_soon_count: number;
+  expiring_soon_value: number;
+  expiring_perks: CardPerk[];
+  cards: CardPerkProfile[];
+}
+

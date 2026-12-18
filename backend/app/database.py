@@ -166,6 +166,58 @@ CREATE TABLE IF NOT EXISTS recurring_overrides (
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS card_perk_profiles (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    account_id TEXT,
+    template_id TEXT NOT NULL DEFAULT 'custom',
+    card_name TEXT NOT NULL,
+    issuer TEXT NOT NULL DEFAULT '',
+    annual_fee REAL NOT NULL DEFAULT 0.0,
+    renewal_month INTEGER NOT NULL DEFAULT 1,
+    renewal_day INTEGER NOT NULL DEFAULT 1,
+    card_color TEXT NOT NULL DEFAULT '#1C1C1E',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS card_perks (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    profile_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    amount REAL NOT NULL,
+    december_bonus_amount REAL NOT NULL DEFAULT 0.0,
+    cadence TEXT NOT NULL, -- 'monthly' | 'quarterly' | 'semiannual' | 'annual_calendar' | 'annual_anniversary' | 'multi_year'
+    multi_year_interval INTEGER NOT NULL DEFAULT 4,
+    tracking_mode TEXT NOT NULL DEFAULT 'hybrid', -- 'hybrid' | 'manual'
+    match_keywords TEXT NOT NULL DEFAULT '[]',    -- JSON array of lowercase keyword phrases
+    match_sign TEXT NOT NULL DEFAULT 'credit',    -- 'credit' | 'charge' | 'any'
+    is_active INTEGER NOT NULL DEFAULT 1,
+    sort_order INTEGER NOT NULL DEFAULT 100,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (profile_id) REFERENCES card_perk_profiles(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS perk_usage_overrides (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    perk_id TEXT NOT NULL,
+    period_key TEXT NOT NULL,
+    manual_amount REAL,
+    is_marked_used INTEGER NOT NULL DEFAULT 0,
+    note TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    UNIQUE (perk_id, period_key),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (perk_id) REFERENCES card_perks(id) ON DELETE CASCADE
+);
+
 CREATE INDEX IF NOT EXISTS idx_otp_email_created ON email_passcodes(email, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_inst_user ON institutions(user_id);
 CREATE INDEX IF NOT EXISTS idx_pending_user ON pending_link_sessions(user_id, created_at DESC);
@@ -181,6 +233,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_tx_unique_transfer_pair
     WHERE transfer_pair_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_swipe_user ON swipe_history(user_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_recurring_user ON recurring_overrides(user_id, status);
+CREATE INDEX IF NOT EXISTS idx_perk_profiles_user ON card_perk_profiles(user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_card_perks_profile ON card_perks(user_id, profile_id, sort_order);
+CREATE INDEX IF NOT EXISTS idx_perk_overrides_perk ON perk_usage_overrides(user_id, perk_id, period_key);
 """
 
 # Backward-compatible legacy columns ensured prior to single-user -> multi-user migration.

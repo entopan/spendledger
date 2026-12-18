@@ -1,5 +1,6 @@
 import {
   Building2,
+  Gift,
   Layers,
   LayoutGrid,
   LogOut,
@@ -22,6 +23,7 @@ export type NavTab =
   | 'review'
   | 'expenses'
   | 'recurring'
+  | 'perks'
   | 'accounts'
   | 'categories'
   | 'users';
@@ -33,6 +35,7 @@ interface NavShellProps {
   linkedCount: number;
   unverifiedCount: number;
   priceIncreaseCount?: number;
+  expiringPerksCount?: number;
   syncing: boolean;
   authEnabled?: boolean;
   currentUser?: AuthUser | null;
@@ -44,13 +47,23 @@ interface NavShellProps {
   children: ReactNode;
 }
 
-const NAV_ITEMS: { id: Exclude<NavTab, 'users'>; label: string; icon: typeof LayoutGrid }[] = [
+const DESKTOP_NAV_ITEMS: { id: Exclude<NavTab, 'users'>; label: string; icon: typeof LayoutGrid }[] = [
   { id: 'overview', label: 'Overview', icon: LayoutGrid },
   { id: 'review', label: 'Swipe', icon: Layers },
   { id: 'expenses', label: 'Expenses', icon: ReceiptText },
   { id: 'recurring', label: 'Recurring', icon: Repeat },
+  { id: 'perks', label: 'Perks', icon: Gift },
   { id: 'accounts', label: 'Accounts', icon: Building2 },
   { id: 'categories', label: 'Categories', icon: Tag },
+];
+
+const MOBILE_NAV_ITEMS: { id: Exclude<NavTab, 'users' | 'categories'>; label: string; icon: typeof LayoutGrid }[] = [
+  { id: 'overview', label: 'Overview', icon: LayoutGrid },
+  { id: 'review', label: 'Swipe', icon: Layers },
+  { id: 'expenses', label: 'Expenses', icon: ReceiptText },
+  { id: 'recurring', label: 'Recurring', icon: Repeat },
+  { id: 'perks', label: 'Perks', icon: Gift },
+  { id: 'accounts', label: 'Accounts', icon: Building2 },
 ];
 
 export function NavShell({
@@ -60,6 +73,7 @@ export function NavShell({
   linkedCount,
   unverifiedCount,
   priceIncreaseCount = 0,
+  expiringPerksCount = 0,
   syncing,
   authEnabled = false,
   currentUser = null,
@@ -105,7 +119,7 @@ export function NavShell({
           </div>
 
           <nav className="sidebar-nav">
-            {NAV_ITEMS.map(({ id, label, icon: Icon }) => (
+            {DESKTOP_NAV_ITEMS.map(({ id, label, icon: Icon }) => (
               <button
                 key={id}
                 id={`nav-desktop-${id}`}
@@ -126,6 +140,14 @@ export function NavShell({
                     title={`${priceIncreaseCount} price increase${priceIncreaseCount === 1 ? '' : 's'} detected`}
                   >
                     {priceIncreaseCount}
+                  </span>
+                )}
+                {id === 'perks' && expiringPerksCount > 0 && (
+                  <span
+                    className="nav-badge nav-badge-warn tabular"
+                    title={`${expiringPerksCount} perk${expiringPerksCount === 1 ? '' : 's'} expiring soon`}
+                  >
+                    {expiringPerksCount > 99 ? '99+' : expiringPerksCount}
                   </span>
                 )}
               </button>
@@ -244,32 +266,42 @@ export function NavShell({
       {/* Main Content */}
       <main className="main-content">{children}</main>
 
-      {/* Mobile Bottom Tab Bar */}
+      {/* Mobile Bottom Tab Bar (6 clean tabs; Categories accessible via Accounts) */}
       <nav className="bottom-nav" aria-label="Mobile Navigation">
-        {NAV_ITEMS.map(({ id, label, icon: Icon }) => (
-          <button
-            key={id}
-            id={`nav-mobile-${id}`}
-            type="button"
-            className={`bottom-nav-btn ${activeTab === id ? 'active' : ''}`}
-            onClick={() => onChangeTab(id)}
-          >
-            <span className="bottom-nav-icon-wrap">
-              <Icon size={18} strokeWidth={activeTab === id ? 2.2 : 1.85} />
-              {id === 'review' && unverifiedCount > 0 && (
-                <span className="bottom-nav-badge tabular" aria-hidden="true">
-                  {unverifiedCount > 99 ? '99+' : unverifiedCount}
-                </span>
-              )}
-              {id === 'recurring' && priceIncreaseCount > 0 && (
-                <span className="bottom-nav-badge bottom-nav-badge-alert tabular" aria-hidden="true">
-                  {priceIncreaseCount > 9 ? '9+' : priceIncreaseCount}
-                </span>
-              )}
-            </span>
-            <span className="bottom-nav-label">{label}</span>
-          </button>
-        ))}
+        {MOBILE_NAV_ITEMS.map(({ id, label, icon: Icon }) => {
+          const isSelected =
+            activeTab === id ||
+            (id === 'accounts' && (activeTab === 'categories' || activeTab === 'users'));
+          return (
+            <button
+              key={id}
+              id={`nav-mobile-${id}`}
+              type="button"
+              className={`bottom-nav-btn ${isSelected ? 'active' : ''}`}
+              onClick={() => onChangeTab(id)}
+            >
+              <span className="bottom-nav-icon-wrap">
+                <Icon size={18} strokeWidth={isSelected ? 2.2 : 1.85} />
+                {id === 'review' && unverifiedCount > 0 && (
+                  <span className="bottom-nav-badge tabular" aria-hidden="true">
+                    {unverifiedCount > 99 ? '99+' : unverifiedCount}
+                  </span>
+                )}
+                {id === 'recurring' && priceIncreaseCount > 0 && (
+                  <span className="bottom-nav-badge bottom-nav-badge-alert tabular" aria-hidden="true">
+                    {priceIncreaseCount > 9 ? '9+' : priceIncreaseCount}
+                  </span>
+                )}
+                {id === 'perks' && expiringPerksCount > 0 && (
+                  <span className="bottom-nav-badge bottom-nav-badge-warn tabular" aria-hidden="true">
+                    {expiringPerksCount > 9 ? '9+' : expiringPerksCount}
+                  </span>
+                )}
+              </span>
+              <span className="bottom-nav-label">{label}</span>
+            </button>
+          );
+        })}
       </nav>
     </div>
   );

@@ -10,6 +10,7 @@ import { AdminUsersPage } from './pages/AdminUsersPage';
 import { CategoriesPage } from './pages/CategoriesPage';
 import { ExpensesPage } from './pages/ExpensesPage';
 import { OverviewPage } from './pages/OverviewPage';
+import { PerksPage } from './pages/PerksPage';
 import { RecurringPage } from './pages/RecurringPage';
 import { ReviewPage } from './pages/ReviewPage';
 import type {
@@ -44,6 +45,7 @@ export default function App() {
   const [summary, setSummary] = useState<SummaryResponse | null>(null);
   const [unverifiedCount, setUnverifiedCount] = useState(0);
   const [priceIncreaseCount, setPriceIncreaseCount] = useState(0);
+  const [expiringPerksCount, setExpiringPerksCount] = useState(0);
   const [loadingSummary, setLoadingSummary] = useState(true);
   const [syncing, setSyncing] = useState(false);
 
@@ -67,6 +69,7 @@ export default function App() {
     setSummary(null);
     setUnverifiedCount(0);
     setPriceIncreaseCount(0);
+    setExpiringPerksCount(0);
     setLinkModalOpen(false);
     setRepairInstitution(null);
     setDrillCategoryId('');
@@ -136,12 +139,13 @@ export default function App() {
   }, [toast]);
 
   const loadCoreData = useCallback(async () => {
-    const [cfg, insts, cats, reviewMeta, recurringMeta] = await Promise.all([
+    const [cfg, insts, cats, reviewMeta, recurringMeta, perksMeta] = await Promise.all([
       api.getConfigStatus(),
       api.getAccounts(),
       api.getCategories(),
       api.getReviewQueue(99, 1),
       api.getRecurring().catch(() => null),
+      api.getPerks().catch(() => null),
     ]);
     setConfigStatus(cfg);
     setInstitutions(insts);
@@ -149,6 +153,9 @@ export default function App() {
     setUnverifiedCount(reviewMeta.total_unverified);
     if (recurringMeta) {
       setPriceIncreaseCount(recurringMeta.price_increase_count);
+    }
+    if (perksMeta) {
+      setExpiringPerksCount(perksMeta.expiring_soon_count);
     }
   }, []);
 
@@ -452,6 +459,7 @@ export default function App() {
         linkedCount={linkedAccountCount}
         unverifiedCount={unverifiedCount}
         priceIncreaseCount={priceIncreaseCount}
+        expiringPerksCount={expiringPerksCount}
         syncing={syncing}
         authEnabled={authStatus.auth_enabled}
         currentUser={authStatus.user}
@@ -531,13 +539,24 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'perks' && (
+          <PerksPage
+            institutions={institutions}
+            refreshKey={refreshKey}
+            onDataLoaded={(dash) => setExpiringPerksCount(dash.expiring_soon_count)}
+            onNotify={showToast}
+          />
+        )}
+
         {activeTab === 'accounts' && (
           <AccountsPage
             institutions={institutions}
             configStatus={configStatus}
+            categoryCount={categories.length}
             authEnabled={authStatus.auth_enabled}
             currentUser={authStatus.user}
             onOpenUsersAdmin={() => setActiveTab('users')}
+            onOpenCategories={() => setActiveTab('categories')}
             onOpenLinkModal={openNewLinkModal}
             onRepairInstitution={openRepairModal}
             onSynced={handleSingleSynced}
@@ -558,6 +577,7 @@ export default function App() {
               showToast(msg);
             }}
             onSelectCategory={drillToCategory}
+            onBack={() => setActiveTab('accounts')}
           />
         )}
 

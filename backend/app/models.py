@@ -438,3 +438,187 @@ class RecurringOverrideRequest(BaseModel):
     merchant_key: str = Field(min_length=1, max_length=160)
     status: Literal["active", "dismissed", "auto"]
 
+
+# ---------- Credit Card Perks & Statement Credits ----------
+
+PerkCadence = Literal[
+    "monthly",
+    "quarterly",
+    "semiannual",
+    "annual_calendar",
+    "annual_anniversary",
+    "multi_year",
+]
+PerkTrackingMode = Literal["hybrid", "manual"]
+PerkMatchSign = Literal["credit", "charge", "any"]
+PerkStatus = Literal["available", "partial", "used"]
+PerkUsageSource = Literal["auto", "manual", "none"]
+
+
+class PerkTemplateItemOut(BaseModel):
+    name: str
+    description: str
+    amount: float
+    december_bonus_amount: float = 0.0
+    cadence: PerkCadence
+    cadence_label: str
+    multi_year_interval: int = 4
+    tracking_mode: PerkTrackingMode = "hybrid"
+    match_keywords: list[str] = Field(default_factory=list)
+    match_sign: PerkMatchSign = "credit"
+    annual_value: float
+
+
+class CardPerkTemplateOut(BaseModel):
+    template_id: str
+    card_name: str
+    issuer: str
+    annual_fee: float
+    card_color: str
+    tagline: str
+    total_annual_perk_value: float
+    perks: list[PerkTemplateItemOut]
+
+
+class PerkMatchedTransactionOut(BaseModel):
+    id: str
+    date: str
+    merchant_name: str
+    amount: float
+    credited_value: float
+    is_paired_offset: bool = False
+
+
+class CardPerkOut(BaseModel):
+    id: str
+    profile_id: str
+    card_name: str
+    account_id: str | None = None
+    name: str
+    description: str
+    amount: float
+    december_bonus_amount: float = 0.0
+    cadence: PerkCadence
+    cadence_label: str
+    multi_year_interval: int = 4
+    tracking_mode: PerkTrackingMode
+    match_keywords: list[str]
+    match_sign: PerkMatchSign
+    is_active: bool
+    sort_order: int
+    # Current period computed state
+    period_key: str
+    period_label: str
+    period_start: str
+    period_end: str
+    days_remaining: int
+    allowance: float
+    auto_matched_amount: float
+    manual_amount: float | None = None
+    is_marked_used: bool = False
+    manual_note: str = ""
+    used_amount: float
+    remaining_amount: float
+    usage_percent: float
+    usage_source: PerkUsageSource
+    status: PerkStatus
+    is_expiring_soon: bool
+    matched_transactions: list[PerkMatchedTransactionOut]
+    # Full current-year / membership-year aggregates for ROI
+    ytd_redeemed: float
+    annual_potential: float
+
+
+class CardPerkProfileOut(BaseModel):
+    id: str
+    account_id: str | None = None
+    account_name: str | None = None
+    account_mask: str | None = None
+    institution_name: str | None = None
+    template_id: str
+    card_name: str
+    issuer: str
+    annual_fee: float
+    renewal_month: int
+    renewal_day: int
+    card_color: str
+    active_perk_count: int
+    used_perk_count: int
+    expiring_soon_count: int
+    current_cycle_available: float
+    ytd_redeemed: float
+    annual_potential: float
+    net_value: float
+    fee_offset_percent: float | None = None
+    perks: list[CardPerkOut]
+
+
+class PerksDashboardResponse(BaseModel):
+    as_of_date: str
+    total_annual_fees: float
+    total_ytd_redeemed: float
+    total_annual_potential: float
+    total_net_value: float
+    overall_fee_offset_percent: float | None = None
+    total_available_now: float
+    expiring_soon_count: int
+    expiring_soon_value: float
+    expiring_perks: list[CardPerkOut]
+    cards: list[CardPerkProfileOut]
+
+
+class CreateCardPerkProfileRequest(BaseModel):
+    template_id: str = Field(default="custom", max_length=60)
+    card_name: str | None = Field(default=None, min_length=1, max_length=80)
+    issuer: str | None = Field(default=None, max_length=60)
+    account_id: str | None = None
+    annual_fee: float | None = Field(default=None, ge=0, le=10000)
+    renewal_month: int = Field(default=1, ge=1, le=12)
+    renewal_day: int = Field(default=1, ge=1, le=31)
+    card_color: str | None = Field(default=None, max_length=20)
+
+
+class UpdateCardPerkProfileRequest(BaseModel):
+    card_name: str | None = Field(default=None, min_length=1, max_length=80)
+    issuer: str | None = Field(default=None, max_length=60)
+    account_id: str | None = None
+    clear_account: bool = False
+    annual_fee: float | None = Field(default=None, ge=0, le=10000)
+    renewal_month: int | None = Field(default=None, ge=1, le=12)
+    renewal_day: int | None = Field(default=None, ge=1, le=31)
+    card_color: str | None = Field(default=None, max_length=20)
+
+
+class CreateCardPerkRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    description: str = Field(default="", max_length=240)
+    amount: float = Field(gt=0, le=50000)
+    december_bonus_amount: float = Field(default=0.0, ge=0, le=5000)
+    cadence: PerkCadence = "monthly"
+    multi_year_interval: int = Field(default=4, ge=2, le=10)
+    tracking_mode: PerkTrackingMode = "hybrid"
+    match_keywords: list[str] = Field(default_factory=list)
+    match_sign: PerkMatchSign = "credit"
+
+
+class UpdateCardPerkRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    description: str | None = Field(default=None, max_length=240)
+    amount: float | None = Field(default=None, gt=0, le=50000)
+    december_bonus_amount: float | None = Field(default=None, ge=0, le=5000)
+    cadence: PerkCadence | None = None
+    multi_year_interval: int | None = Field(default=None, ge=2, le=10)
+    tracking_mode: PerkTrackingMode | None = None
+    match_keywords: list[str] | None = None
+    match_sign: PerkMatchSign | None = None
+    is_active: bool | None = None
+
+
+class SetPerkUsageRequest(BaseModel):
+    period_key: str | None = Field(default=None, max_length=40)
+    is_marked_used: bool | None = None
+    manual_amount: float | None = Field(default=None, ge=0, le=50000)
+    note: str | None = Field(default=None, max_length=240)
+    clear_override: bool = False
+
+

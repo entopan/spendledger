@@ -4052,3 +4052,643 @@ button:focus-visible {
   justify-content: center;
 }
 
+/* ---------- Navigation Warn Badge & Accounts Shortcuts ---------- */
+.nav-badge-warn,
+.bottom-nav-badge-warn {
+  background: #f59e0b !important;
+  color: #111111 !important;
+}
+
+.account-settings-shortcut {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 15px;
+  margin-bottom: 16px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-card);
+  color: var(--ink-primary);
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.account-settings-shortcut:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.account-settings-shortcut-left {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+
+.account-settings-shortcut-left > span:last-child {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.account-settings-shortcut-left strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.account-settings-sub {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.account-settings-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  color: var(--ink-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.btn-inline-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 0 6px;
+  border: none;
+  background: transparent;
+  color: var(--credit-color);
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+@media (min-width: 900px) {
+  .btn-inline-back {
+    display: none;
+  }
+}
+
+/* ---------- Credit Card Perks Page ---------- */
+.perks-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.perks-empty-state {
+  max-width: 560px;
+  margin: 0 auto;
+}
+
+.perks-quick-templates {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 9px;
+  margin-top: 8px;
+}
+
+@media (min-width: 560px) {
+  .perks-quick-templates {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.perk-quick-tpl-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.perk-quick-tpl-btn:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+
+.perk-quick-tpl-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.perk-quick-tpl-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.perk-quick-tpl-info strong {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.perk-quick-tpl-info span {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.perk-roi-bar-wrap {
+  width: 100%;
+}
+
+.perk-roi-bar-track {
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-subtle);
+  overflow: hidden;
+}
+
+.perk-roi-bar-fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: linear-gradient(90deg, #30d158, #34c759);
+  transition: width 0.25s ease;
+}
+
+.perk-val-warn {
+  color: var(--warn-ink);
+}
+
+.perks-expiring-card {
+  border-color: rgba(245, 158, 11, 0.35);
+  background: linear-gradient(180deg, rgba(245, 158, 11, 0.06), transparent 55%),
+    var(--bg-surface);
+}
+
+.perks-expiring-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.perks-expiring-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.perks-expiring-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.perks-expiring-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-hover);
+  border: 1px solid var(--border-hairline);
+}
+
+.perks-expiring-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+  flex: 1;
+  color: inherit;
+}
+
+.perks-expiring-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.perks-expiring-meta {
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.perk-mini-btn {
+  flex-shrink: 0;
+  padding: 5px 10px;
+  font-size: 12px;
+}
+
+.perks-filter-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+@media (min-width: 720px) {
+  .perks-filter-strip {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+}
+
+.perk-card-section {
+  padding: 0;
+  overflow: hidden;
+}
+
+.perk-card-banner {
+  padding: 16px 18px 14px;
+  color: #ffffff;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.perk-card-banner-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.perk-card-name-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.perk-card-name {
+  margin: 0;
+  font-size: 16.5px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: #ffffff;
+}
+
+.perk-card-sub {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.72);
+  margin-top: 2px;
+}
+
+.perk-card-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.perk-banner-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+
+.perk-banner-btn:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.perk-card-roi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.perk-card-roi-lbl {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.68);
+}
+
+.perk-card-roi-val {
+  font-family: var(--font-display);
+  font-size: 15.5px;
+  font-weight: 700;
+  color: #ffffff;
+  margin-top: 1px;
+}
+
+.perk-roi-pos {
+  color: #4ade80;
+}
+
+.perk-card-fee-bar {
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+  overflow: hidden;
+}
+
+.perk-card-fee-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: #4ade80;
+}
+
+.perk-rows-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.perk-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+
+.perk-row:last-child {
+  border-bottom: none;
+}
+
+.perk-row:hover {
+  background: var(--bg-hover);
+}
+
+.perk-row.is-used {
+  opacity: 0.88;
+}
+
+.perk-row-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.perk-row-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.perk-row-title-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+
+.perk-row-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.perk-row-amounts {
+  font-size: 13px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.perk-row-of {
+  color: var(--ink-muted);
+  font-weight: 400;
+}
+
+.perk-row-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.perk-match-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--conf-high-ink);
+  font-weight: 500;
+}
+
+.perk-manual-chip {
+  color: var(--credit-color);
+  font-weight: 500;
+}
+
+.perk-hint-chip {
+  color: var(--ink-muted);
+}
+
+.perk-row-action {
+  flex-shrink: 0;
+}
+
+.perk-toggle-btn {
+  padding: 5px 9px;
+  font-size: 11.5px;
+}
+
+.perk-empty-list {
+  padding: 22px 16px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+
+.perk-hidden-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 16px;
+  border: none;
+  border-top: 1px solid var(--border-hairline);
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 13px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.perk-hidden-row:hover {
+  background: var(--bg-hover);
+}
+
+.perk-tpl-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.perk-tpl-card {
+  padding: 10px 11px;
+  border-radius: 10px;
+  border: 1.5px solid var(--border-hairline);
+  background: var(--bg-hover);
+  color: var(--ink-primary);
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.perk-tpl-card.selected {
+  border-color: var(--credit-color);
+  background: rgba(0, 122, 255, 0.08);
+}
+
+.perk-tpl-card-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+}
+
+.perk-tpl-card-meta {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.perk-form-two-col {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.perk-tpl-preview {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  margin-bottom: 14px;
+}
+
+.perk-tpl-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  margin-bottom: 8px;
+}
+
+.perk-tpl-preview-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.perk-error-box {
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--danger-bg);
+  color: var(--danger);
+  font-size: 13px;
+  margin-bottom: 12px;
+}
+
+.perk-detail-desc {
+  font-size: 13px;
+  color: var(--ink-secondary);
+  line-height: 1.45;
+  margin: 0 0 12px;
+}
+
+.perk-detail-summary {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--bg-subtle);
+  margin-bottom: 14px;
+}
+
+.perk-detail-big {
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.perk-detail-big span {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+
+.perk-detail-ytd {
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.perk-matched-box {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-hover);
+  margin-bottom: 14px;
+}
+
+.perk-matched-box-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  margin-bottom: 8px;
+}
+
+.perk-matched-tx-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 0;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.perk-matched-tx-row:first-of-type {
+  border-top: none;
+  padding-top: 0;
+}
+
+.perk-matched-tx-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+
