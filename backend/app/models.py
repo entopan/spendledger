@@ -252,6 +252,7 @@ class TransactionOut(BaseModel):
 class SameMerchantCountOut(BaseModel):
     merchant_name: str
     other_expense_count: int
+    other_unconfirmed_or_different_count: int = 0
 
 
 class TransactionUpdate(BaseModel):

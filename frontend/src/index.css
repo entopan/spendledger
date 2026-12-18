@@ -594,12 +594,16 @@ button:focus-visible {
   gap: 18px;
 }
 
+.overview-two-col {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 18px;
+  align-items: start;
+}
+
 @media (min-width: 960px) {
   .overview-two-col {
-    display: grid;
-    grid-template-columns: 1.25fr 0.95fr;
-    gap: 18px;
-    align-items: start;
+    grid-template-columns: 1.05fr 0.95fr;
   }
 }
 
@@ -3815,6 +3819,236 @@ button:focus-visible {
   line-height: 1.35;
 }
 
+/* ---------- Collapsible Breakdown Inside Hero Cards ---------- */
+.income-hero-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
 
+.income-label-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  background: var(--conf-high-bg);
+  color: var(--checking-color);
+  flex-shrink: 0;
+}
 
+.card-disclosure {
+  border-top: 1px solid var(--border-hairline);
+  margin-top: -2px;
+  padding-top: 8px;
+}
+
+.card-disclosure-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 6px;
+  margin: 0 -6px;
+  width: calc(100% + 12px);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-primary);
+  cursor: pointer;
+  text-align: left;
+  min-height: 40px;
+  transition: background-color 0.14s ease;
+}
+
+.card-disclosure-btn:hover {
+  background: var(--bg-hover);
+}
+
+.card-disclosure-btn:active {
+  background: var(--bg-subtle);
+}
+
+.card-disclosure-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.card-disclosure-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  letter-spacing: -0.01em;
+}
+
+.card-disclosure-meta {
+  font-size: 12.5px;
+  color: var(--ink-muted);
+}
+
+.disclosure-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.disclosure-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.card-disclosure-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--ink-secondary);
+  flex-shrink: 0;
+}
+
+.card-disclosure-action {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.disclosure-chevron {
+  color: var(--ink-muted);
+  transition: transform 0.2s ease;
+}
+
+.disclosure-chevron.open {
+  transform: rotate(180deg);
+}
+
+.card-disclosure-body {
+  padding-top: 12px;
+  margin-top: 6px;
+  border-top: 1px dashed var(--border-hairline);
+}
+
+.disclosure-body-subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+/* ---------- Quick Confirm Pill & Modal ---------- */
+.pill-confirm-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: inherit;
+  font-weight: 600;
+  padding: 2.5px 8px;
+  cursor: pointer;
+  transition: transform 0.1s ease, background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.pill-confirm-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.pill-confirm-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.pill-confirm-mid {
+  background: rgba(52, 199, 89, 0.1);
+  color: var(--conf-high-ink);
+  border: 1px solid rgba(52, 199, 89, 0.42);
+}
+
+.pill-confirm-mid:hover:not(:disabled) {
+  background: rgba(52, 199, 89, 0.18);
+  border-color: rgba(52, 199, 89, 0.65);
+}
+
+.pill-confirm-low {
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  border: 1px solid rgba(255, 159, 10, 0.48);
+}
+
+.pill-confirm-low:hover:not(:disabled) {
+  background: rgba(255, 159, 10, 0.22);
+  border-color: rgba(255, 159, 10, 0.72);
+}
+
+.quick-confirm-panel {
+  max-width: 430px;
+}
+
+.quick-confirm-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--bg-subtle);
+  margin-bottom: 14px;
+}
+
+.quick-confirm-summary-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.quick-confirm-merchant {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quick-confirm-cat-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 3px;
+  flex-wrap: wrap;
+}
+
+.quick-confirm-amount {
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ink-primary);
+  flex-shrink: 0;
+}
+
+.quick-confirm-message {
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+  margin: 0 0 16px;
+}
+
+.quick-confirm-message strong {
+  color: var(--ink-primary);
+}
+
+.quick-confirm-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.quick-confirm-actions .btn {
+  width: 100%;
+  justify-content: center;
+}
 

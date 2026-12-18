@@ -223,6 +223,7 @@ export interface Transaction {
 export interface SameMerchantCount {
   merchant_name: string;
   other_expense_count: number;
+  other_unconfirmed_or_different_count?: number;
 }
 
 export interface TransactionListResponse {

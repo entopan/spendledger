@@ -7,6 +7,9 @@ interface DonutChartProps {
   activeCategoryId: string | null;
   onHoverCategory: (id: string | null) => void;
   onSelectCategory: (id: string) => void;
+  totalLabel?: string;
+  ariaLabel?: string;
+  amountPrefix?: string;
 }
 
 export function DonutChart({
@@ -15,6 +18,9 @@ export function DonutChart({
   activeCategoryId,
   onHoverCategory,
   onSelectCategory,
+  totalLabel = 'Total Spend',
+  ariaLabel = 'Spending breakdown by category',
+  amountPrefix = '',
 }: DonutChartProps) {
   const size = 196;
   const strokeWidth = 24;
@@ -33,7 +39,7 @@ export function DonutChart({
         height={size}
         viewBox={`0 0 ${size} ${size}`}
         role="img"
-        aria-label="Spending breakdown by category"
+        aria-label={ariaLabel}
       >
         <circle
           cx={size / 2}
@@ -83,10 +89,10 @@ export function DonutChart({
 
       <div className="donut-center">
         <span className="donut-center-label">
-          {activeItem ? activeItem.category_name : 'Total Spend'}
+          {activeItem ? activeItem.category_name : totalLabel}
         </span>
         <span className="donut-center-val tabular">
-          {formatCurrency(activeItem ? activeItem.total : total)}
+          {`${amountPrefix && (activeItem ? activeItem.total : total) > 0 ? amountPrefix : ''}${formatCurrency(activeItem ? activeItem.total : total)}`}
         </span>
       </div>
     </div>

@@ -503,9 +503,11 @@ export default function App() {
               setDrillSearch('');
               setDrillIncomeSource('');
             }}
-            onDataMutated={(updated) => {
+            onDataMutated={(updated, customToast) => {
               bumpRefresh();
-              if (updated && (updated.updated_same_merchant_count ?? 0) > 0) {
+              if (customToast) {
+                showToast(customToast);
+              } else if (updated && (updated.updated_same_merchant_count ?? 0) > 0) {
                 const totalChanged = (updated.updated_same_merchant_count ?? 0) + 1;
                 showToast(
                   `Updated all ${totalChanged} "${updated.merchant_name}" expenses to "${updated.category_name}".`

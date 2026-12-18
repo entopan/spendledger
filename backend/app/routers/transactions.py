@@ -542,20 +542,25 @@ def get_same_merchant_count(
     """Return how many other non-transfer, non-income expenses share this transaction's merchant."""
     with get_db() as conn:
         existing = conn.execute(
-            "SELECT id, merchant_name FROM transactions WHERE id = ? AND user_id = ?",
+            "SELECT id, merchant_name, category_id FROM transactions WHERE id = ? AND user_id = ?",
             (tx_id, current_user.id),
         ).fetchone()
         if not existing:
             raise HTTPException(status_code=404, detail="Transaction not found.")
 
         merchant_name = str(existing["merchant_name"] or "")
+        existing_cat_id = str(existing["category_id"] or "")
         merchant_key = normalize_merchant_key(merchant_name)
         if not merchant_key:
-            return SameMerchantCountOut(merchant_name=merchant_name, other_expense_count=0)
+            return SameMerchantCountOut(
+                merchant_name=merchant_name,
+                other_expense_count=0,
+                other_unconfirmed_or_different_count=0,
+            )
 
         rows = conn.execute(
             """
-            SELECT merchant_name
+            SELECT merchant_name, category_id, category_confidence
             FROM transactions
             WHERE user_id = ?
               AND id != ?
@@ -564,12 +569,19 @@ def get_same_merchant_count(
             """,
             (current_user.id, tx_id),
         ).fetchall()
-        other_count = sum(
-            1 for r in rows if normalize_merchant_key(r["merchant_name"]) == merchant_key
+        same_merchant_rows = [
+            r for r in rows if normalize_merchant_key(r["merchant_name"]) == merchant_key
+        ]
+        other_count = len(same_merchant_rows)
+        other_actionable = sum(
+            1
+            for r in same_merchant_rows
+            if str(r["category_id"]) != existing_cat_id or int(r["category_confidence"]) < 100
         )
         return SameMerchantCountOut(
             merchant_name=merchant_name,
             other_expense_count=other_count,
+            other_unconfirmed_or_different_count=other_actionable,
         )
 
 

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calendar,
+  Check,
   Link2,
   Loader2,
   Plus,
@@ -33,7 +34,7 @@ interface ExpensesPageProps {
   refreshKey: number;
   syncing?: boolean;
   onClearExternalFilters: () => void;
-  onDataMutated: (updated?: Transaction) => void;
+  onDataMutated: (updated?: Transaction, customToast?: string) => void;
   onOpenLinkModal: () => void;
 }
 
@@ -168,6 +169,85 @@ export function ExpensesPage({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [retryKey, setRetryKey] = useState(0);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
+  const [confirmingTxId, setConfirmingTxId] = useState<string | null>(null);
+  const [confirmPrompt, setConfirmPrompt] = useState<{
+    tx: Transaction;
+    otherExpenseCount: number;
+    otherActionableCount: number;
+    submitting: boolean;
+    error: string | null;
+  } | null>(null);
+
+  const commitQuickConfirm = useCallback(
+    async (tx: Transaction, applyToAll: boolean) => {
+      const updated = await api.updateTransaction(tx.id, {
+        category_id: tx.category_id,
+        apply_category_to_same_merchant: applyToAll,
+      });
+      setItems((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      const totalConfirmed = (updated.updated_same_merchant_count ?? 0) + 1;
+      const toastMsg =
+        applyToAll && totalConfirmed > 1
+          ? `Confirmed all ${totalConfirmed} "${updated.merchant_name}" expenses as "${updated.category_name}" (100%).`
+          : `Confirmed "${updated.merchant_name}" as "${updated.category_name}" (100%).`;
+      onDataMutated(updated, toastMsg);
+    },
+    [onDataMutated]
+  );
+
+  const handleQuickConfirm = useCallback(
+    async (tx: Transaction) => {
+      if (confirmingTxId || confirmPrompt?.submitting) return;
+      setConfirmingTxId(tx.id);
+      try {
+        const info = await api.getSameMerchantCount(tx.id);
+        const otherTotal = info.other_expense_count ?? 0;
+        const otherActionable = info.other_unconfirmed_or_different_count ?? otherTotal;
+        if (otherActionable > 0) {
+          setConfirmPrompt({
+            tx,
+            otherExpenseCount: otherTotal,
+            otherActionableCount: otherActionable,
+            submitting: false,
+            error: null,
+          });
+          return;
+        }
+        await commitQuickConfirm(tx, false);
+      } catch (err) {
+        onDataMutated(
+          undefined,
+          err instanceof Error ? err.message : 'Failed to confirm category.'
+        );
+      } finally {
+        setConfirmingTxId(null);
+      }
+    },
+    [commitQuickConfirm, confirmPrompt?.submitting, confirmingTxId, onDataMutated]
+  );
+
+  const handleConfirmPromptChoice = useCallback(
+    async (applyToAll: boolean) => {
+      if (!confirmPrompt || confirmPrompt.submitting) return;
+      const targetTx = confirmPrompt.tx;
+      setConfirmPrompt((prev) => (prev ? { ...prev, submitting: true, error: null } : null));
+      try {
+        await commitQuickConfirm(targetTx, applyToAll);
+        setConfirmPrompt(null);
+      } catch (err) {
+        setConfirmPrompt((prev) =>
+          prev
+            ? {
+                ...prev,
+                submitting: false,
+                error: err instanceof Error ? err.message : 'Failed to confirm category.',
+              }
+            : null
+        );
+      }
+    },
+    [commitQuickConfirm, confirmPrompt]
+  );
 
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const requestSeqRef = useRef(0);
@@ -454,6 +534,158 @@ export function ExpensesPage({
       </section>
     );
   }
+
+  const renderTransactionRow = (tx: Transaction, showInlineDate: boolean) => {
+    const isIncomeRow = Boolean(tx.is_income && !tx.is_transfer);
+    const avatarColor = isIncomeRow
+      ? INCOME_SOURCE_COLOR_MAP[tx.income_source || ''] ?? '#34C759'
+      : tx.category_color;
+    const isConfirming = confirmingTxId === tx.id;
+
+    return (
+      <div
+        key={tx.id}
+        id={`tx-row-${tx.id}`}
+        role="button"
+        tabIndex={0}
+        className="tx-row"
+        onClick={() => setEditingTx(tx)}
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return;
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            setEditingTx(tx);
+          }
+        }}
+      >
+        <div className="tx-left">
+          <MerchantAvatar
+            name={tx.merchant_name}
+            color={avatarColor}
+            muted={tx.is_transfer}
+          />
+          <div className="tx-main">
+            <div className="tx-merchant">
+              <span>{tx.merchant_name}</span>
+              {tx.is_pending && <span className="pill pill-pending">Pending</span>}
+              {isIncomeRow && (
+                <span className="pill pill-income">
+                  <TrendingUp size={11} />
+                  <span>Income</span>
+                </span>
+              )}
+              {tx.is_transfer && (
+                <span
+                  className={`pill ${tx.transfer_partner ? 'pill-paired' : 'pill-transfer'}`}
+                >
+                  {tx.transfer_partner && <Link2 size={11} />}
+                  <span>
+                    {tx.transfer_match_type === 'same_card_offset' ||
+                    tx.transfer_match_type === 'same_account_offset'
+                      ? 'Paired Offset'
+                      : tx.transfer_match_type === 'cross_account'
+                        ? 'Paired Transfer'
+                        : tx.transfer_partner
+                          ? 'Paired'
+                          : 'Transfer'}
+                  </span>
+                </span>
+              )}
+            </div>
+            <div className="tx-meta">
+              {showInlineDate && (
+                <>
+                  <span className="tabular">{formatShortDate(tx.date)}</span>
+                  <span>•</span>
+                </>
+              )}
+              <span>
+                {tx.account_name} ••{tx.account_mask}
+              </span>
+              {isIncomeRow ? (
+                <span className="pill pill-income-source">
+                  {tx.income_source_label || 'Other Income'}
+                </span>
+              ) : (
+                <>
+                  <span className="pill pill-category">{tx.category_name}</span>
+                  {!tx.is_transfer &&
+                    (tx.category_confidence === 100 ? (
+                      <span
+                        className="pill tabular pill-verified"
+                        title={`Bank code: ${tx.bank_category_code || 'N/A'} (${tx.bank_category_label || 'None'})`}
+                      >
+                        100% ✓
+                      </span>
+                    ) : (
+                      <button
+                        id={`tx-confirm-${tx.id}`}
+                        type="button"
+                        className={`pill pill-confirm-btn tabular ${
+                          tx.category_confidence < 50 ? 'pill-confirm-low' : 'pill-confirm-mid'
+                        }`}
+                        disabled={Boolean(confirmingTxId)}
+                        aria-label={`Confirm ${tx.merchant_name} category as ${tx.category_name}`}
+                        title={`Tap to confirm "${tx.category_name}" at 100% confidence`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleQuickConfirm(tx);
+                        }}
+                      >
+                        {isConfirming ? (
+                          <Loader2 size={11} className="spin" />
+                        ) : (
+                          <Check size={11} strokeWidth={2.6} />
+                        )}
+                        <span>
+                          {isConfirming
+                            ? 'Checking…'
+                            : `${tx.category_confidence}% · Confirm`}
+                        </span>
+                      </button>
+                    ))}
+                </>
+              )}
+              {tx.payment_channel !== 'card' && (
+                <span className="pill pill-channel">
+                  {CHANNEL_LABELS[tx.payment_channel] ?? tx.payment_channel}
+                </span>
+              )}
+            </div>
+            {tx.transfer_partner && (
+              <div className="tx-pair-hint">
+                <Link2 size={11} />
+                <span>
+                  Paired with {tx.transfer_partner.merchant_name} (
+                  {formatCurrency(tx.transfer_partner.amount)} ·{' '}
+                  {formatShortDate(tx.transfer_partner.date)})
+                </span>
+              </div>
+            )}
+            {tx.user_note && <div className="tx-note">{tx.user_note}</div>}
+          </div>
+        </div>
+
+        <div className="tx-right">
+          <div
+            className={`tx-amount tabular ${
+              tx.is_transfer
+                ? 'transfer'
+                : isIncomeRow
+                  ? 'income-pos'
+                  : tx.amount < 0
+                    ? 'credit-offset'
+                    : ''
+            }`}
+          >
+            {isIncomeRow
+              ? `+${formatCurrency(Math.abs(tx.amount))}`
+              : formatCurrency(tx.amount)}
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   return (
     <section>
@@ -847,126 +1079,7 @@ export function ExpensesPage({
                 {sortDir === 'desc' ? 'Highest to Lowest Amount' : 'Lowest to Highest Amount'}
               </div>
               <div className="tx-list-card">
-                {items.map((tx) => {
-                  const isIncomeRow = Boolean(tx.is_income && !tx.is_transfer);
-                  const avatarColor = isIncomeRow
-                    ? INCOME_SOURCE_COLOR_MAP[tx.income_source || ''] ?? '#34C759'
-                    : tx.category_color;
-                  return (
-                    <button
-                      key={tx.id}
-                      id={`tx-row-${tx.id}`}
-                      type="button"
-                      className="tx-row"
-                      onClick={() => setEditingTx(tx)}
-                    >
-                      <div className="tx-left">
-                        <MerchantAvatar
-                          name={tx.merchant_name}
-                          color={avatarColor}
-                          muted={tx.is_transfer}
-                        />
-                        <div className="tx-main">
-                          <div className="tx-merchant">
-                            <span>{tx.merchant_name}</span>
-                            {tx.is_pending && <span className="pill pill-pending">Pending</span>}
-                            {isIncomeRow && (
-                              <span className="pill pill-income">
-                                <TrendingUp size={11} />
-                                <span>Income</span>
-                              </span>
-                            )}
-                            {tx.is_transfer && (
-                              <span
-                                className={`pill ${
-                                  tx.transfer_partner ? 'pill-paired' : 'pill-transfer'
-                                }`}
-                              >
-                                {tx.transfer_partner && <Link2 size={11} />}
-                                <span>
-                                  {tx.transfer_match_type === 'same_card_offset' ||
-                                  tx.transfer_match_type === 'same_account_offset'
-                                    ? 'Paired Offset'
-                                    : tx.transfer_match_type === 'cross_account'
-                                      ? 'Paired Transfer'
-                                      : tx.transfer_partner
-                                        ? 'Paired'
-                                        : 'Transfer'}
-                                </span>
-                              </span>
-                            )}
-                          </div>
-                          <div className="tx-meta">
-                            <span className="tabular">{formatShortDate(tx.date)}</span>
-                            <span>•</span>
-                            <span>
-                              {tx.account_name} ••{tx.account_mask}
-                            </span>
-                            {isIncomeRow ? (
-                              <span className="pill pill-income-source">
-                                {tx.income_source_label || 'Other Income'}
-                              </span>
-                            ) : (
-                              <>
-                                <span className="pill pill-category">{tx.category_name}</span>
-                                {!tx.is_transfer && (
-                                  <span
-                                    className={`pill tabular ${
-                                      tx.category_confidence === 100
-                                        ? 'pill-verified'
-                                        : tx.category_confidence < 50
-                                          ? 'pill-pending'
-                                          : 'pill-transfer'
-                                    }`}
-                                    title={`Bank code: ${tx.bank_category_code || 'N/A'} (${tx.bank_category_label || 'None'})`}
-                                  >
-                                    {tx.category_confidence === 100
-                                      ? '100% ✓'
-                                      : `${tx.category_confidence}%`}
-                                  </span>
-                                )}
-                              </>
-                            )}
-                            {tx.payment_channel !== 'card' && (
-                              <span className="pill pill-channel">
-                                {CHANNEL_LABELS[tx.payment_channel] ?? tx.payment_channel}
-                              </span>
-                            )}
-                          </div>
-                          {tx.transfer_partner && (
-                            <div className="tx-pair-hint">
-                              <Link2 size={11} />
-                              <span>
-                                Paired with {tx.transfer_partner.merchant_name} (
-                                {formatCurrency(tx.transfer_partner.amount)} ·{' '}
-                                {formatShortDate(tx.transfer_partner.date)})
-                              </span>
-                            </div>
-                          )}
-                          {tx.user_note && <div className="tx-note">{tx.user_note}</div>}
-                        </div>
-                      </div>
-
-                      <div className="tx-right">
-                        <div
-                          className={`tx-amount tabular ${
-                            tx.is_transfer
-                              ? 'transfer'
-                              : isIncomeRow
-                                ? 'income-pos'
-                                : tx.amount < 0
-                                  ? 'credit-offset'
-                                  : ''
-                          }`}
-                        >
-                          {isIncomeRow
-                            ? `+${formatCurrency(Math.abs(tx.amount))}`
-                            : formatCurrency(tx.amount)}
-                        </div>
-                      </div>
-                    </button>
-                  );
-                })}
+                {items.map((tx) => renderTransactionRow(tx, true))}
               </div>
             </div>
           ) : (
@@ -974,124 +1087,7 @@ export function ExpensesPage({
               <div key={txDate} className="date-group">
                 <div className="date-group-header">{formatFullDateHeader(txDate)}</div>
                 <div className="tx-list-card">
-                  {txs.map((tx) => {
-                    const isIncomeRow = Boolean(tx.is_income && !tx.is_transfer);
-                    const avatarColor = isIncomeRow
-                      ? INCOME_SOURCE_COLOR_MAP[tx.income_source || ''] ?? '#34C759'
-                      : tx.category_color;
-                    return (
-                      <button
-                        key={tx.id}
-                        id={`tx-row-${tx.id}`}
-                        type="button"
-                        className="tx-row"
-                        onClick={() => setEditingTx(tx)}
-                      >
-                        <div className="tx-left">
-                          <MerchantAvatar
-                            name={tx.merchant_name}
-                            color={avatarColor}
-                            muted={tx.is_transfer}
-                          />
-                          <div className="tx-main">
-                            <div className="tx-merchant">
-                              <span>{tx.merchant_name}</span>
-                              {tx.is_pending && <span className="pill pill-pending">Pending</span>}
-                              {isIncomeRow && (
-                                <span className="pill pill-income">
-                                  <TrendingUp size={11} />
-                                  <span>Income</span>
-                                </span>
-                              )}
-                              {tx.is_transfer && (
-                                <span
-                                  className={`pill ${
-                                    tx.transfer_partner ? 'pill-paired' : 'pill-transfer'
-                                  }`}
-                                >
-                                  {tx.transfer_partner && <Link2 size={11} />}
-                                  <span>
-                                    {tx.transfer_match_type === 'same_card_offset' ||
-                                    tx.transfer_match_type === 'same_account_offset'
-                                      ? 'Paired Offset'
-                                      : tx.transfer_match_type === 'cross_account'
-                                        ? 'Paired Transfer'
-                                        : tx.transfer_partner
-                                          ? 'Paired'
-                                          : 'Transfer'}
-                                  </span>
-                                </span>
-                              )}
-                            </div>
-                            <div className="tx-meta">
-                              <span>
-                                {tx.account_name} ••{tx.account_mask}
-                              </span>
-                              {isIncomeRow ? (
-                                <span className="pill pill-income-source">
-                                  {tx.income_source_label || 'Other Income'}
-                                </span>
-                              ) : (
-                                <>
-                                  <span className="pill pill-category">{tx.category_name}</span>
-                                  {!tx.is_transfer && (
-                                    <span
-                                      className={`pill tabular ${
-                                        tx.category_confidence === 100
-                                          ? 'pill-verified'
-                                          : tx.category_confidence < 50
-                                            ? 'pill-pending'
-                                            : 'pill-transfer'
-                                      }`}
-                                      title={`Bank code: ${tx.bank_category_code || 'N/A'} (${tx.bank_category_label || 'None'})`}
-                                    >
-                                      {tx.category_confidence === 100
-                                        ? '100% ✓'
-                                        : `${tx.category_confidence}%`}
-                                    </span>
-                                  )}
-                                </>
-                              )}
-                              {tx.payment_channel !== 'card' && (
-                                <span className="pill pill-channel">
-                                  {CHANNEL_LABELS[tx.payment_channel] ?? tx.payment_channel}
-                                </span>
-                              )}
-                            </div>
-                            {tx.transfer_partner && (
-                              <div className="tx-pair-hint">
-                                <Link2 size={11} />
-                                <span>
-                                  Paired with {tx.transfer_partner.merchant_name} (
-                                  {formatCurrency(tx.transfer_partner.amount)} ·{' '}
-                                  {formatShortDate(tx.transfer_partner.date)})
-                                </span>
-                              </div>
-                            )}
-                            {tx.user_note && <div className="tx-note">{tx.user_note}</div>}
-                          </div>
-                        </div>
-
-                        <div className="tx-right">
-                          <div
-                            className={`tx-amount tabular ${
-                              tx.is_transfer
-                                ? 'transfer'
-                                : isIncomeRow
-                                  ? 'income-pos'
-                                  : tx.amount < 0
-                                    ? 'credit-offset'
-                                    : ''
-                            }`}
-                          >
-                            {isIncomeRow
-                              ? `+${formatCurrency(Math.abs(tx.amount))}`
-                              : formatCurrency(tx.amount)}
-                          </div>
-                        </div>
-                      </button>
-                    );
-                  })}
+                  {txs.map((tx) => renderTransactionRow(tx, false))}
                 </div>
               </div>
             ))
@@ -1131,6 +1127,132 @@ export function ExpensesPage({
             ) : null}
           </div>
         </>
+      )}
+
+      {confirmPrompt && (
+        <div
+          id="quick-confirm-modal"
+          className="overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="quick-confirm-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !confirmPrompt.submitting) {
+              setConfirmPrompt(null);
+            }
+          }}
+        >
+          <div className="modal-panel quick-confirm-panel">
+            <div className="modal-header">
+              <div>
+                <h2 id="quick-confirm-title" className="modal-title">
+                  Confirm Category
+                </h2>
+                <div className="card-meta">Same merchant detected</div>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="Cancel"
+                disabled={confirmPrompt.submitting}
+                onClick={() => setConfirmPrompt(null)}
+              >
+                <X size={17} />
+              </button>
+            </div>
+
+            <div className="quick-confirm-summary">
+              <div className="quick-confirm-summary-left">
+                <MerchantAvatar
+                  name={confirmPrompt.tx.merchant_name}
+                  color={confirmPrompt.tx.category_color}
+                />
+                <div style={{ minWidth: 0 }}>
+                  <div className="quick-confirm-merchant">
+                    {confirmPrompt.tx.merchant_name}
+                  </div>
+                  <div className="quick-confirm-cat-row">
+                    <span className="pill pill-category">{confirmPrompt.tx.category_name}</span>
+                    <span className="pill pill-verified tabular">100% ✓</span>
+                  </div>
+                </div>
+              </div>
+              <div className="quick-confirm-amount tabular">
+                {formatCurrency(confirmPrompt.tx.amount)}
+              </div>
+            </div>
+
+            <p className="quick-confirm-message">
+              {confirmPrompt.otherActionableCount === confirmPrompt.otherExpenseCount ? (
+                <>
+                  There{' '}
+                  {confirmPrompt.otherExpenseCount === 1
+                    ? 'is 1 other expense'
+                    : `are ${confirmPrompt.otherExpenseCount} other expenses`}{' '}
+                  from <strong>{confirmPrompt.tx.merchant_name}</strong>. Categorize all{' '}
+                  <strong>{confirmPrompt.otherExpenseCount + 1}</strong> as{' '}
+                  <strong>{confirmPrompt.tx.category_name}</strong> (100% confidence) and remember
+                  for future syncs?
+                </>
+              ) : (
+                <>
+                  Found{' '}
+                  <strong>
+                    {confirmPrompt.otherActionableCount} other{' '}
+                    {confirmPrompt.otherActionableCount === 1 ? 'expense' : 'expenses'}
+                  </strong>{' '}
+                  from <strong>{confirmPrompt.tx.merchant_name}</strong> not yet confirmed as{' '}
+                  <strong>{confirmPrompt.tx.category_name}</strong> ({confirmPrompt.otherExpenseCount}{' '}
+                  other total). Categorize all{' '}
+                  <strong>{confirmPrompt.otherExpenseCount + 1}</strong> as{' '}
+                  <strong>{confirmPrompt.tx.category_name}</strong> (100% confidence) and remember
+                  for future syncs?
+                </>
+              )}
+            </p>
+
+            {confirmPrompt.error && (
+              <div
+                style={{
+                  padding: '9px 12px',
+                  borderRadius: 10,
+                  background: 'var(--danger-bg)',
+                  color: 'var(--danger)',
+                  fontSize: 13,
+                  marginBottom: 12,
+                }}
+              >
+                {confirmPrompt.error}
+              </div>
+            )}
+
+            <div className="quick-confirm-actions">
+              <button
+                id="quick-confirm-all-btn"
+                type="button"
+                className="btn btn-primary"
+                disabled={confirmPrompt.submitting}
+                onClick={() => void handleConfirmPromptChoice(true)}
+              >
+                <Check size={15} />
+                <span>
+                  {confirmPrompt.submitting
+                    ? 'Updating…'
+                    : `Yes, all ${confirmPrompt.otherExpenseCount + 1} as ${confirmPrompt.tx.category_name}`}
+                </span>
+              </button>
+              <button
+                id="quick-confirm-one-btn"
+                type="button"
+                className="btn btn-secondary"
+                disabled={confirmPrompt.submitting}
+                onClick={() => void handleConfirmPromptChoice(false)}
+              >
+                Only this expense
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       <TransactionSheet

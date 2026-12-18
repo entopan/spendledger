@@ -2278,7 +2278,11 @@ def test_edit_category_apply_to_all_same_merchant_expenses(client: TestClient):
     # 1. Check same-merchant count endpoint -> exactly 2 other non-transfer, non-income Costco expenses
     cnt_res = client.get("/api/transactions/tx_c1/same-merchant-count")
     assert cnt_res.status_code == 200
-    assert cnt_res.json() == {"merchant_name": "Costco Wholesale", "other_expense_count": 2}
+    assert cnt_res.json() == {
+        "merchant_name": "Costco Wholesale",
+        "other_expense_count": 2,
+        "other_unconfirmed_or_different_count": 2,
+    }
 
     # 2. Without checkbox (default False) -> ONLY tx_c1 changes
     single_res = client.patch("/api/transactions/tx_c1", json={"category_id": cat_home})
@@ -2504,3 +2508,99 @@ def test_manual_category_change_sets_100_confidence_and_survives_pending_post(cl
     assert posted["category_confidence"] == 100
     assert posted["user_note"] == "Airport expedited security"
     assert client.get("/api/transactions/review-queue").json()["total_unverified"] == 0
+
+
+def test_quick_confirm_same_merchant_count_and_choices(client: TestClient):
+    """Quick-confirm inspects same-merchant actionable siblings (unconfirmed or different category)
+    and supports confirming either only the tapped expense or all same-merchant expenses."""
+    from app.database import get_db
+
+    cats = {c["name"]: c["id"] for c in client.get("/api/categories").json()}
+    cat_rest = cats["Restaurants"]
+    cat_other = cats["Other"]
+
+    with get_db() as conn:
+        conn.execute(
+            """
+            INSERT INTO institutions (
+                id, user_id, provider_item_id, provider_institution_id, name,
+                provider_type, status, created_at
+            )
+            VALUES ('inst_qc', 'usr_owner', 'item_qc', 'prov_qc', 'Chase', 'plaid', 'connected', '2026-01-01T00:00:00Z')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO accounts (id, user_id, institution_id, provider_account_id, name, mask, type, subtype, current_balance)
+            VALUES ('acc_qc', 'usr_owner', 'inst_qc', 'pacc_qc', 'Sapphire', '4321', 'credit', 'credit card', 100.0)
+            """
+        )
+        # 4 Philz Coffee rows:
+        # tx_qc_1: Restaurants @ 60% (the one user taps Confirm on)
+        # tx_qc_2: Restaurants @ 60% (unconfirmed same category -> actionable)
+        # tx_qc_3: Other @ 100% (different category -> actionable)
+        # tx_qc_4: Restaurants @ 100% (already confirmed same category -> NOT actionable)
+        # tx_qc_solo: Solo Cafe @ 55% (no other same-merchant rows)
+        rows = [
+            ("tx_qc_1", "Philz Coffee", cat_rest, 60),
+            ("tx_qc_2", "PHILZ   COFFEE", cat_rest, 60),
+            ("tx_qc_3", "Philz Coffee", cat_other, 100),
+            ("tx_qc_4", "Philz Coffee", cat_rest, 100),
+            ("tx_qc_solo", "Solo Cafe", cat_rest, 55),
+        ]
+        for idx, (tid, merch, cid, conf) in enumerate(rows, start=1):
+            conn.execute(
+                """
+                INSERT INTO transactions (
+                    id, user_id, account_id, provider_tx_id, date, posted_date,
+                    merchant_name, raw_description, amount, payment_channel,
+                    category_id, category_confidence, is_pending, is_transfer
+                )
+                VALUES (?, 'usr_owner', 'acc_qc', ?, ?, ?, ?, ?, 6.50, 'card', ?, ?, 0, 0)
+                """,
+                (tid, f"p_{tid}", f"2026-12-0{idx}", f"2026-12-0{idx}", merch, merch.upper(), cid, conf),
+            )
+
+    # Solo merchant has 0 other expenses -> immediate one-tap confirm
+    solo_info = client.get("/api/transactions/tx_qc_solo/same-merchant-count").json()
+    assert solo_info["other_expense_count"] == 0
+    assert solo_info["other_unconfirmed_or_different_count"] == 0
+
+    # Philz Coffee has 3 other expenses, 2 of which are actionable (tx_qc_2 unconfirmed + tx_qc_3 different category)
+    philz_info = client.get("/api/transactions/tx_qc_1/same-merchant-count").json()
+    assert philz_info["other_expense_count"] == 3
+    assert philz_info["other_unconfirmed_or_different_count"] == 2
+
+    # Choice 1: "Only this expense" -> updates tx_qc_1 to 100%, leaves tx_qc_2 (60%) and tx_qc_3 (Other) untouched
+    res_one = client.patch(
+        "/api/transactions/tx_qc_1",
+        json={"category_id": cat_rest, "apply_category_to_same_merchant": False},
+    )
+    assert res_one.status_code == 200
+    assert res_one.json()["category_confidence"] == 100
+    assert res_one.json()["updated_same_merchant_count"] == 0
+
+    by_id = {t["id"]: t for t in client.get("/api/transactions").json()["items"]}
+    assert by_id["tx_qc_1"]["category_confidence"] == 100
+    assert by_id["tx_qc_2"]["category_confidence"] == 60
+    assert by_id["tx_qc_3"]["category_id"] == cat_other
+
+    # Choice 2: Confirm tx_qc_2 with "Yes, all same merchant" -> brings ALL Philz Coffee rows to Restaurants @ 100%
+    res_all = client.patch(
+        "/api/transactions/tx_qc_2",
+        json={"category_id": cat_rest, "apply_category_to_same_merchant": True},
+    )
+    assert res_all.status_code == 200
+    assert res_all.json()["category_confidence"] == 100
+    assert res_all.json()["updated_same_merchant_count"] == 3
+
+    by_id_after = {t["id"]: t for t in client.get("/api/transactions").json()["items"]}
+    for tid in ("tx_qc_1", "tx_qc_2", "tx_qc_3", "tx_qc_4"):
+        assert by_id_after[tid]["category_id"] == cat_rest
+        assert by_id_after[tid]["category_confidence"] == 100
+
+    # Now actionable count for any Philz row is 0!
+    philz_after = client.get("/api/transactions/tx_qc_1/same-merchant-count").json()
+    assert philz_after["other_expense_count"] == 3
+    assert philz_after["other_unconfirmed_or_different_count"] == 0
+
