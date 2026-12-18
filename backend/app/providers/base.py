@@ -37,6 +37,7 @@ class ProviderTransaction:
     initial_confidence: int | None = None  # Optional 0..100 reliability hint from provider
     is_pending: bool = False
     is_transfer: bool = False
+    pending_transaction_id: str | None = None
 
 
 @dataclass

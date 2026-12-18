@@ -2398,6 +2398,109 @@ def test_transactions_sorting_by_date_and_amount(client: TestClient):
     assert inc_asc == ["tx_i1", "tx_i3", "tx_i2"]
 
 
+def test_manual_category_change_sets_100_confidence_and_survives_pending_post(client: TestClient):
+    """Manually changing an expense's category sets 100% confidence, removes it from Swipe,
+    and carries over cleanly if a pending transaction later posts via pending_transaction_id."""
+    from app.database import get_db
+    from app.providers.base import ProviderSyncBatch, ProviderTransaction
+    from app.services.sync_service import _apply_sync_batch
 
+    cats = {c["name"]: c["id"] for c in client.get("/api/categories").json()}
+    cat_other = cats["Other"]
+    cat_travel = cats["Travel"]
 
+    with get_db() as conn:
+        conn.execute(
+            """
+            INSERT INTO institutions (
+                id, user_id, provider_item_id, provider_institution_id, name,
+                provider_type, status, created_at
+            )
+            VALUES ('inst_pend', 'usr_owner', 'item_pend', 'prov_pend', 'Amex', 'plaid', 'connected', '2026-01-01T00:00:00Z')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO accounts (id, user_id, institution_id, provider_account_id, name, mask, type, subtype, current_balance)
+            VALUES ('acc_pend', 'usr_owner', 'inst_pend', 'pacc_pend', 'Platinum', '1009', 'credit', 'credit card', 200.0)
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO transactions (
+                id, user_id, account_id, provider_tx_id, date, posted_date,
+                merchant_name, raw_description, amount, payment_channel,
+                category_id, category_confidence, rejected_category_ids, is_pending, is_transfer
+            )
+            VALUES (
+                'tx_pend_1', 'usr_owner', 'acc_pend', 'plaid_pend_abc', '2026-12-16', NULL,
+                'CLEAR ME', 'CLEAR ME ANNUAL', 209.00, 'card',
+                ?, 42, '["cat_groceries"]', 1, 0
+            )
+            """,
+            (cat_other,),
+        )
 
+    # Before manual edit: present in Swipe review queue at 42% confidence
+    queue_before = client.get("/api/transactions/review-queue").json()
+    assert queue_before["total_unverified"] == 1
+
+    # Manually change category (without same-merchant bulk flag)
+    patch_res = client.patch(
+        "/api/transactions/tx_pend_1",
+        json={"category_id": cat_travel, "user_note": "Airport expedited security"},
+    )
+    assert patch_res.status_code == 200
+    updated = patch_res.json()
+    assert updated["category_id"] == cat_travel
+    assert updated["category_confidence"] == 100
+    assert updated["rejected_category_ids"] == []
+
+    # Immediately removed from Swipe review queue and last_reviewed_at recorded
+    queue_after = client.get("/api/transactions/review-queue").json()
+    assert queue_after["total_unverified"] == 0
+    with get_db() as conn:
+        reviewed_at = conn.execute(
+            "SELECT last_reviewed_at FROM transactions WHERE id = 'tx_pend_1'"
+        ).fetchone()["last_reviewed_at"]
+        assert reviewed_at is not None
+
+        # Simulate Plaid posting the pending transaction with a new provider_tx_id
+        batch = ProviderSyncBatch(
+            added=[
+                ProviderTransaction(
+                    provider_tx_id="plaid_posted_xyz",
+                    provider_account_id="pacc_pend",
+                    date="2026-12-16",
+                    posted_date="2026-12-17",
+                    merchant_name="CLEAR ME",
+                    raw_description="CLEAR ME ANNUAL MEMBERSHIP",
+                    amount=209.00,
+                    payment_channel="card",
+                    suggested_category="Other",
+                    initial_confidence=38,
+                    is_pending=False,
+                    is_transfer=False,
+                    pending_transaction_id="plaid_pend_abc",
+                )
+            ],
+            removed_ids=["plaid_pend_abc"],
+        )
+        _apply_sync_batch(
+            conn,
+            user_id="usr_owner",
+            institution_id="inst_pend",
+            institution_name="Amex",
+            acc_map={"pacc_pend": "acc_pend"},
+            batch=batch,
+        )
+
+    # Posted transaction preserved manual Travel category, 100% confidence, and note!
+    txs = client.get("/api/transactions").json()["items"]
+    assert len(txs) == 1
+    posted = txs[0]
+    assert posted["is_pending"] is False
+    assert posted["category_id"] == cat_travel
+    assert posted["category_confidence"] == 100
+    assert posted["user_note"] == "Airport expedited security"
+    assert client.get("/api/transactions/review-queue").json()["total_unverified"] == 0

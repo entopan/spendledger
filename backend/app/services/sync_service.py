@@ -158,16 +158,60 @@ def _apply_sync_batch(
         if not local_acc_id:
             continue
         cat_id, confidence = _resolve_category_and_confidence(conn, user_id, tx)
+        rejected_json = "[]"
+        last_reviewed_at: str | None = None
+        user_note = ""
+        is_transfer_val = 1 if tx.is_transfer else 0
+        transfer_locked_val = 0
+        is_income_val = 0
+        income_source_val = ""
+        income_locked_val = 0
+
+        # If Plaid is posting a previously pending transaction, preserve any manual
+        # categorization (100% confidence), note, or transfer/income locks set by the user.
+        if tx.pending_transaction_id:
+            pending_row = conn.execute(
+                """
+                SELECT category_id, category_confidence, rejected_category_ids, last_reviewed_at,
+                       user_note, is_transfer, transfer_locked,
+                       is_income, income_source, income_locked
+                FROM transactions
+                WHERE user_id = ? AND account_id = ? AND provider_tx_id = ?
+                """,
+                (user_id, local_acc_id, tx.pending_transaction_id),
+            ).fetchone()
+            if pending_row:
+                if int(pending_row["category_confidence"]) == 100:
+                    cat_exists = conn.execute(
+                        "SELECT 1 FROM categories WHERE id = ? AND user_id = ?",
+                        (pending_row["category_id"], user_id),
+                    ).fetchone()
+                    if cat_exists:
+                        cat_id = str(pending_row["category_id"])
+                        confidence = 100
+                        rejected_json = str(pending_row["rejected_category_ids"] or "[]")
+                        last_reviewed_at = pending_row["last_reviewed_at"]
+                if pending_row["user_note"]:
+                    user_note = str(pending_row["user_note"])
+                if int(pending_row["transfer_locked"]) == 1:
+                    is_transfer_val = int(pending_row["is_transfer"])
+                    transfer_locked_val = 1
+                if int(pending_row["income_locked"]) == 1:
+                    is_income_val = int(pending_row["is_income"])
+                    income_source_val = str(pending_row["income_source"] or "")
+                    income_locked_val = 1
+
         cur = conn.execute(
             """
             INSERT OR IGNORE INTO transactions (
                 id, user_id, account_id, provider_tx_id, date, posted_date,
                 merchant_name, raw_description, amount, payment_channel,
                 bank_category_code, bank_category_label,
-                category_id, category_confidence, rejected_category_ids,
-                user_note, is_pending, is_transfer
+                category_id, category_confidence, rejected_category_ids, last_reviewed_at,
+                user_note, is_pending, is_transfer, transfer_locked,
+                is_income, income_source, income_locked
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', '', ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 f"tx_{uuid.uuid4().hex[:12]}",
@@ -184,8 +228,15 @@ def _apply_sync_batch(
                 tx.bank_category_label,
                 cat_id,
                 confidence,
+                rejected_json,
+                last_reviewed_at,
+                user_note,
                 1 if tx.is_pending else 0,
-                1 if tx.is_transfer else 0,
+                is_transfer_val,
+                transfer_locked_val,
+                is_income_val,
+                income_source_val,
+                income_locked_val,
             ),
         )
         if cur.rowcount > 0:

@@ -597,6 +597,8 @@ def update_transaction(
         updates: list[str] = []
         params: list[object] = []
 
+        now_iso = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
         if payload.category_id is not None:
             cat = conn.execute(
                 "SELECT id FROM categories WHERE id = ? AND user_id = ?",
@@ -608,6 +610,8 @@ def update_transaction(
             params.append(payload.category_id)
             updates.append("category_confidence = 100")
             updates.append("rejected_category_ids = '[]'")
+            updates.append("last_reviewed_at = ?")
+            params.append(now_iso)
         if payload.user_note is not None:
             updates.append("user_note = ?")
             params.append(payload.user_note.strip())
@@ -658,7 +662,6 @@ def update_transaction(
             and payload.category_id is not None
             and not final_is_income
         ):
-            now_iso = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
             new_merchant_key = (
                 normalize_merchant_key(payload.merchant_name)
                 if payload.merchant_name is not None
@@ -689,10 +692,11 @@ def update_transaction(
                         UPDATE transactions
                         SET category_id = ?,
                             category_confidence = 100,
-                            rejected_category_ids = '[]'
+                            rejected_category_ids = '[]',
+                            last_reviewed_at = ?
                         WHERE user_id = ? AND id IN ({placeholders})
                         """,
-                        [payload.category_id, current_user.id, *sibling_ids],
+                        [payload.category_id, now_iso, current_user.id, *sibling_ids],
                     )
                     updated_same_merchant_count = len(sibling_ids)
 

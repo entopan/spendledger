@@ -284,8 +284,21 @@ export function TransactionSheet({
             )}
             <span className="pill pill-channel">{activeTx.payment_channel.toUpperCase()}</span>
             {!isIncome && (
-              <span className="pill pill-category tabular">
-                {activeTx.category_confidence}% reliable
+              <span
+                id="tx-sheet-confidence-pill"
+                className={`pill tabular ${
+                  activeTx.category_confidence === 100 || categoryId !== activeTx.category_id
+                    ? 'pill-verified'
+                    : activeTx.category_confidence < 50
+                      ? 'pill-pending'
+                      : 'pill-transfer'
+                }`}
+              >
+                {activeTx.category_confidence === 100
+                  ? '100% ✓'
+                  : categoryId !== activeTx.category_id
+                    ? '100% ✓ on save'
+                    : `${activeTx.category_confidence}% confidence`}
               </span>
             )}
             {activeTx.is_pending && <span className="pill pill-pending">Pending</span>}
@@ -483,7 +496,7 @@ export function TransactionSheet({
           {!isIncome && (
             <div className="form-field">
               <label htmlFor="tx-category-select" className="form-label">
-                Category (saving sets reliability to 100%)
+                Category (saving sets confidence to 100%)
               </label>
               <select
                 id="tx-category-select"

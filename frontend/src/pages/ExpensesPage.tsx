@@ -1137,7 +1137,10 @@ export function ExpensesPage({
         transaction={editingTx}
         categories={categories}
         onClose={() => setEditingTx(null)}
-        onSaved={(updated) => onDataMutated(updated)}
+        onSaved={(updated) => {
+          setItems((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+          onDataMutated(updated);
+        }}
       />
     </section>
   );

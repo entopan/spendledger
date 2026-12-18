@@ -443,6 +443,11 @@ class PlaidLiveProvider(BankSyncProvider):
             initial_confidence=confidence,
             is_pending=is_pending,
             is_transfer=is_transfer,
+            pending_transaction_id=(
+                str(tx["pending_transaction_id"])
+                if tx.get("pending_transaction_id")
+                else None
+            ),
         )
 
     # --- BankSyncProvider base stubs (Plaid uses Hosted Link & token-based sync) ---
