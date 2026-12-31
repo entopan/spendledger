@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
+  Calendar,
   Check,
   ChevronDown,
+  ChevronRight,
   Clock,
   CreditCard,
   Gift,
@@ -10,7 +11,6 @@ import {
   Pencil,
   Plus,
   RotateCcw,
-  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -22,6 +22,7 @@ import type {
   CardPerkTemplate,
   Institution,
   PerkCadence,
+  PerkCyclePeriod,
   PerksDashboardResponse,
   PerkTrackingMode,
 } from '../types/finance';
@@ -34,13 +35,14 @@ interface PerksPageProps {
 }
 
 type StatusFilter = 'all' | 'available' | 'used' | 'expiring';
+type CardMetallicFinish = 'platinum' | 'sapphire' | 'bilt' | 'gold' | 'graphite';
 
 const CADENCE_OPTIONS: { value: PerkCadence; label: string }[] = [
   { value: 'monthly', label: 'Monthly' },
   { value: 'quarterly', label: 'Quarterly' },
   { value: 'semiannual', label: 'Semi-Annual (Jan–Jun / Jul–Dec)' },
   { value: 'annual_calendar', label: 'Annual (Calendar Year)' },
-  { value: 'annual_anniversary', label: 'Annual (Card Anniversary)' },
+  { value: 'annual_anniversary', label: 'Annual (Billable / Card Anniversary)' },
   { value: 'multi_year', label: 'Every 4 Years (e.g. Global Entry)' },
 ];
 
@@ -59,11 +61,43 @@ const MONTHS = [
   'December',
 ];
 
+const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function formatPerkMoney(value: number): string {
+  const abs = Math.abs(value);
+  const hasCents = Math.abs(abs - Math.round(abs)) > 0.005;
+  const formatted = abs.toLocaleString('en-US', {
+    minimumFractionDigits: hasCents ? 2 : 0,
+    maximumFractionDigits: hasCents ? 2 : 0,
+  });
+  return `${value < 0 ? '-$' : '$'}${formatted}`;
+}
+
+function detectPerkCardFinish(card: CardPerkProfile): CardMetallicFinish {
+  const label = `${card.template_id} ${card.card_name} ${card.issuer}`.toLowerCase();
+  if (label.includes('bilt')) return 'bilt';
+  if (label.includes('platinum') || label.includes('amex') || label.includes('american express')) {
+    return 'platinum';
+  }
+  if (label.includes('gold')) return 'gold';
+  if (label.includes('sapphire') || label.includes('chase') || label.includes('venture') || label.includes('citi')) {
+    return 'sapphire';
+  }
+  return 'graphite';
+}
+
+function shortCardChipName(name: string): string {
+  return name.replace(/^Chase\s+/i, '').trim() || name;
+}
+
 function guessMatchingAccount(template: CardPerkTemplate, creditAccounts: Account[]): string {
-  const tplName = `${template.card_name} ${template.issuer}`.toLowerCase();
+  const tplName = `${template.template_id} ${template.card_name} ${template.issuer}`.toLowerCase();
   for (const acc of creditAccounts) {
     const accLabel = `${acc.name} ${acc.institution_name}`.toLowerCase();
     if (tplName.includes('platinum') && accLabel.includes('platinum')) return acc.id;
+    if (tplName.includes('reserve') && (accLabel.includes('reserve') || accLabel.includes('sapphire'))) {
+      return acc.id;
+    }
     if (tplName.includes('sapphire preferred') && accLabel.includes('sapphire')) return acc.id;
     if (tplName.includes('bilt') && accLabel.includes('bilt')) return acc.id;
   }
@@ -82,9 +116,12 @@ export function PerksPage({
   const [error, setError] = useState<string | null>(null);
   const [busyPerkId, setBusyPerkId] = useState<string | null>(null);
 
-  const [selectedCardId, setSelectedCardId] = useState<string>('all');
+  const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [expandedHiddenCards, setExpandedHiddenCards] = useState<Record<string, boolean>>({});
+  const carouselRef = useRef<HTMLDivElement | null>(null);
+  const snapTimerRef = useRef<number | null>(null);
+  const programmaticScrollRef = useRef(false);
 
   // Add Card modal
   const [addCardOpen, setAddCardOpen] = useState(false);
@@ -120,6 +157,9 @@ export function PerksPage({
 
   // Edit / Log Usage Perk sheet
   const [activePerk, setActivePerk] = useState<CardPerk | null>(null);
+  const [usagePeriodKey, setUsagePeriodKey] = useState<string>('');
+  const [usagePeriodLabel, setUsagePeriodLabel] = useState<string>('');
+  const [usagePeriodAllowance, setUsagePeriodAllowance] = useState<number>(0);
   const [usageAmountInput, setUsageAmountInput] = useState('');
   const [usageNoteInput, setUsageNoteInput] = useState('');
   const [editPerkModeOpen, setEditPerkModeOpen] = useState(false);
@@ -142,9 +182,14 @@ export function PerksPage({
   );
 
   const applyDashboard = useCallback(
-    (next: PerksDashboardResponse) => {
+    (next: PerksDashboardResponse, focusCardId?: string) => {
       setDashboard(next);
       onDataLoaded?.(next);
+      setSelectedCardId((prev) => {
+        if (focusCardId && next.cards.some((c) => c.id === focusCardId)) return focusCardId;
+        if (prev && next.cards.some((c) => c.id === prev)) return prev;
+        return next.cards[0]?.id ?? null;
+      });
     },
     [onDataLoaded]
   );
@@ -165,6 +210,57 @@ export function PerksPage({
   useEffect(() => {
     void loadData();
   }, [loadData, refreshKey]);
+
+  const selectedCard = useMemo<CardPerkProfile | null>(() => {
+    if (!dashboard || dashboard.cards.length === 0) return null;
+    return dashboard.cards.find((c) => c.id === selectedCardId) ?? dashboard.cards[0];
+  }, [dashboard, selectedCardId]);
+
+  const handleSelectCard = useCallback((cardId: string) => {
+    setSelectedCardId(cardId);
+    setStatusFilter('all');
+    const el = carouselRef.current;
+    if (!el) return;
+    const slot = el.querySelector<HTMLElement>(`[data-spatial-card="${cardId}"]`);
+    if (slot) {
+      programmaticScrollRef.current = true;
+      const targetLeft = slot.offsetLeft - (el.clientWidth - slot.clientWidth) / 2;
+      el.scrollTo({ left: Math.max(0, targetLeft), behavior: 'smooth' });
+      window.setTimeout(() => {
+        programmaticScrollRef.current = false;
+      }, 320);
+    }
+  }, []);
+
+  const handleCarouselScroll = () => {
+    if (programmaticScrollRef.current) return;
+    const el = carouselRef.current;
+    if (!el) return;
+    if (snapTimerRef.current) window.clearTimeout(snapTimerRef.current);
+    snapTimerRef.current = window.setTimeout(() => {
+      const center = el.scrollLeft + el.clientWidth / 2;
+      let closestId: string | null = null;
+      let minDist = Infinity;
+      el.querySelectorAll<HTMLElement>('[data-spatial-card]').forEach((slot) => {
+        const slotCenter = slot.offsetLeft + slot.clientWidth / 2;
+        const dist = Math.abs(slotCenter - center);
+        if (dist < minDist) {
+          minDist = dist;
+          closestId = slot.dataset.spatialCard ?? null;
+        }
+      });
+      if (closestId && closestId !== selectedCard?.id) {
+        setSelectedCardId(closestId);
+        setStatusFilter('all');
+      }
+    }, 130);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (snapTimerRef.current) window.clearTimeout(snapTimerRef.current);
+    };
+  }, []);
 
   const openAddCardModal = (presetId?: string) => {
     const targetId = presetId || templates[0]?.template_id || 'amex_platinum';
@@ -198,6 +294,7 @@ export function PerksPage({
     e.preventDefault();
     setAddCardSaving(true);
     setAddCardError(null);
+    const existingIds = new Set(dashboard?.cards.map((c) => c.id) ?? []);
     try {
       const fee = Math.max(0, Number.parseFloat(newCardFee || '0') || 0);
       const next = await api.createPerkCard({
@@ -208,7 +305,8 @@ export function PerksPage({
         renewal_month: newCardRenewalMonth,
         renewal_day: newCardRenewalDay,
       });
-      applyDashboard(next);
+      const added = next.cards.find((c) => !existingIds.has(c.id));
+      applyDashboard(next, added?.id);
       setAddCardOpen(false);
       onNotify(`Added ${newCardName.trim() || 'credit card'} perks tracker.`);
     } catch (err) {
@@ -243,7 +341,7 @@ export function PerksPage({
         renewal_month: editCardRenewalMonth,
         renewal_day: editCardRenewalDay,
       });
-      applyDashboard(next);
+      applyDashboard(next, editingCard.id);
       setEditingCard(null);
       onNotify(`Updated ${editCardName.trim() || editingCard.card_name}.`);
     } catch (err) {
@@ -262,7 +360,6 @@ export function PerksPage({
     try {
       const next = await api.deletePerkCard(card.id);
       applyDashboard(next);
-      if (selectedCardId === card.id) setSelectedCardId('all');
       setEditingCard(null);
       onNotify(`Removed ${card.card_name} from Perks.`);
     } catch (err) {
@@ -307,7 +404,7 @@ export function PerksPage({
         match_keywords: kws,
         match_sign: 'credit',
       });
-      applyDashboard(next);
+      applyDashboard(next, addingPerkForCard.id);
       setAddingPerkForCard(null);
       onNotify(`Added "${newPerkName.trim()}" to ${addingPerkForCard.card_name}.`);
     } catch (err) {
@@ -319,6 +416,9 @@ export function PerksPage({
 
   const openPerkDetail = (perk: CardPerk) => {
     setActivePerk(perk);
+    setUsagePeriodKey(perk.period_key);
+    setUsagePeriodLabel(perk.period_label);
+    setUsagePeriodAllowance(perk.allowance);
     setUsageAmountInput(perk.used_amount > 0 ? String(perk.used_amount) : String(perk.allowance));
     setUsageNoteInput(perk.manual_note || '');
     setEditPerkModeOpen(false);
@@ -330,6 +430,19 @@ export function PerksPage({
     setEditPerkKeywords(perk.match_keywords.join(', '));
     setEditPerkActive(perk.is_active);
     setPerkSheetError(null);
+  };
+
+  const handleSelectDetailPeriod = (seg: PerkCyclePeriod) => {
+    if (seg.is_future) return;
+    setUsagePeriodKey(seg.period_key);
+    setUsagePeriodLabel(seg.period_label);
+    setUsagePeriodAllowance(seg.allowance);
+    setUsageAmountInput(seg.used_amount > 0 ? String(seg.used_amount) : String(seg.allowance));
+    if (activePerk && seg.period_key === activePerk.period_key) {
+      setUsageNoteInput(activePerk.manual_note || '');
+    } else {
+      setUsageNoteInput('');
+    }
   };
 
   const handleQuickToggleUsed = async (perk: CardPerk) => {
@@ -368,17 +481,20 @@ export function PerksPage({
       setPerkSheetError('Enter a valid amount (0 or greater).');
       return;
     }
+    const targetKey = usagePeriodKey || activePerk.period_key;
+    const targetMax = usagePeriodAllowance || activePerk.allowance;
+    const targetLbl = usagePeriodLabel || activePerk.period_label;
     setPerkSheetSaving(true);
     setPerkSheetError(null);
     try {
       const next = await api.setPerkUsage(activePerk.id, {
-        period_key: activePerk.period_key,
+        period_key: targetKey,
         manual_amount: amt,
         note: usageNoteInput.trim(),
       });
       applyDashboard(next);
       setActivePerk(null);
-      onNotify(`Logged ${formatCurrency(Math.min(amt, activePerk.allowance))} for "${activePerk.name}".`);
+      onNotify(`Logged ${formatCurrency(Math.min(amt, targetMax))} for "${activePerk.name}" (${targetLbl}).`);
     } catch (err) {
       setPerkSheetError(err instanceof Error ? err.message : 'Failed to log usage.');
     } finally {
@@ -388,11 +504,12 @@ export function PerksPage({
 
   const handleResetUsageToAuto = async () => {
     if (!activePerk) return;
+    const targetKey = usagePeriodKey || activePerk.period_key;
     setPerkSheetSaving(true);
     setPerkSheetError(null);
     try {
       const next = await api.setPerkUsage(activePerk.id, {
-        period_key: activePerk.period_key,
+        period_key: targetKey,
         clear_override: true,
       });
       applyDashboard(next);
@@ -461,12 +578,6 @@ export function PerksPage({
     [templates, selectedTemplateId]
   );
 
-  const visibleCards = useMemo(() => {
-    if (!dashboard) return [];
-    if (selectedCardId === 'all') return dashboard.cards;
-    return dashboard.cards.filter((c) => c.id === selectedCardId);
-  }, [dashboard, selectedCardId]);
-
   const filterPerk = (p: CardPerk): boolean => {
     if (statusFilter === 'available') return p.status !== 'used';
     if (statusFilter === 'used') return p.status === 'used';
@@ -474,13 +585,147 @@ export function PerksPage({
     return true;
   };
 
+  const renderCycleSegments = (
+    perk: CardPerk,
+    interactive?: {
+      selectedKey: string;
+      onSelect: (seg: PerkCyclePeriod) => void;
+    }
+  ) => {
+    const segs = perk.cycle_periods ?? [];
+    if (segs.length <= 1) {
+      const pct = segs.length === 1 ? perk.cycle_percent : perk.usage_percent;
+      const usedVal = segs.length === 1 ? perk.cycle_used : perk.used_amount;
+      const barColor =
+        perk.status === 'used'
+          ? 'var(--checking-color)'
+          : perk.is_expiring_soon
+            ? 'var(--warn-ink)'
+            : 'var(--credit-color)';
+      return (
+        <div className="progress-track" style={{ marginTop: 9 }}>
+          <div
+            className="progress-fill"
+            style={{
+              width: `${Math.max(pct, usedVal > 0 ? 4 : 0)}%`,
+              background: barColor,
+            }}
+          />
+        </div>
+      );
+    }
+
+    if (segs.length <= 4) {
+      return (
+        <div
+          className="perk-cycle-blocks"
+          style={{ gridTemplateColumns: `repeat(${segs.length}, minmax(0, 1fr))` }}
+        >
+          {segs.map((seg) => {
+            const isSelected = interactive ? interactive.selectedKey === seg.period_key : false;
+            const segState =
+              seg.is_current && perk.is_expiring_soon && seg.status !== 'used'
+                ? 'expiring'
+                : seg.status;
+            const statusText =
+              seg.status === 'used'
+                ? `✓ ${formatPerkMoney(seg.used_amount)}`
+                : seg.is_future
+                  ? 'Soon'
+                  : seg.status === 'missed'
+                    ? '—'
+                    : `${formatPerkMoney(seg.used_amount)}/${formatPerkMoney(seg.allowance)}`;
+
+            if (interactive && !seg.is_future) {
+              return (
+                <button
+                  key={seg.period_key}
+                  type="button"
+                  className={`perk-cycle-block state-${segState} ${seg.is_current ? 'is-current' : ''} ${isSelected ? 'is-selected' : ''} is-interactive`}
+                  onClick={() => interactive.onSelect(seg)}
+                >
+                  <span className="perk-cycle-block-lbl">{seg.short_label}</span>
+                  <span className="perk-cycle-block-val tabular">{statusText}</span>
+                </button>
+              );
+            }
+
+            return (
+              <div
+                key={seg.period_key}
+                className={`perk-cycle-block state-${segState} ${seg.is_current ? 'is-current' : ''}`}
+                title={`${seg.period_label}: ${formatPerkMoney(seg.used_amount)} / ${formatPerkMoney(seg.allowance)}`}
+              >
+                <span className="perk-cycle-block-lbl">{seg.short_label}</span>
+                <span className="perk-cycle-block-val tabular">{statusText}</span>
+              </div>
+            );
+          })}
+        </div>
+      );
+    }
+
+    // Monthly (12 periods) compact strip
+    return (
+      <div className="perk-cycle-months">
+        {segs.map((seg) => {
+          const isSelected = interactive ? interactive.selectedKey === seg.period_key : false;
+          const segState =
+            seg.is_current && perk.is_expiring_soon && seg.status !== 'used'
+              ? 'expiring'
+              : seg.status;
+          const title = `${seg.period_label}: ${
+            seg.is_future
+              ? 'Upcoming'
+              : `${formatPerkMoney(seg.used_amount)} / ${formatPerkMoney(seg.allowance)}`
+          }`;
+
+          if (interactive && !seg.is_future) {
+            return (
+              <button
+                key={seg.period_key}
+                type="button"
+                title={title}
+                className={`perk-month-cell state-${segState} ${seg.is_current ? 'is-current' : ''} ${isSelected ? 'is-selected' : ''} is-interactive`}
+                onClick={() => interactive.onSelect(seg)}
+              >
+                <span className="perk-month-bar" />
+                <span className="perk-month-lbl">{seg.short_label}</span>
+              </button>
+            );
+          }
+
+          return (
+            <div
+              key={seg.period_key}
+              title={title}
+              className={`perk-month-cell state-${segState} ${seg.is_current ? 'is-current' : ''}`}
+            >
+              <span className="perk-month-bar" />
+              <span className="perk-month-lbl">{seg.short_label}</span>
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
+  const selectedActivePerks = selectedCard ? selectedCard.perks.filter((p) => p.is_active) : [];
+  const selectedInactivePerks = selectedCard ? selectedCard.perks.filter((p) => !p.is_active) : [];
+  const selectedFilteredPerks = selectedActivePerks.filter(filterPerk);
+  const selectedAvailableCount = selectedActivePerks.filter((p) => p.status !== 'used').length;
+  const selectedExpiringValue = selectedActivePerks
+    .filter((p) => p.is_expiring_soon)
+    .reduce((sum, p) => sum + p.remaining_amount, 0);
+  const showHiddenForSelected = selectedCard ? Boolean(expandedHiddenCards[selectedCard.id]) : false;
+
   return (
     <section>
       <div className="page-header">
         <div>
           <h1 className="page-title">Card Perks</h1>
           <p className="page-subtitle">
-            Track statement credits, expiring benefits, and annual fee ROI across your cards.
+            Whole-cycle credit tracking · Select a card below
           </p>
         </div>
 
@@ -513,14 +758,13 @@ export function PerksPage({
           </div>
           <h2 className="empty-title">Track every credit card perk</h2>
           <p className="empty-desc">
-            Pick your cards below to auto-match statement credits (like CLEAR+, Hotel, Resy, and
-            Digital Entertainment), check off monthly perks like Uber Cash, and see if your benefits
-            cover your annual fees.
+            Pick your cards below to track whole-cycle credits (Calendar Year vs. Billable Year),
+            auto-match statement credits, and measure annual fee ROI per card.
           </p>
           <div className="perks-quick-templates">
             {templates
               .filter((t) =>
-                ['amex_platinum', 'chase_sapphire_preferred', 'bilt_obsidian', 'custom'].includes(
+                ['amex_platinum', 'chase_sapphire_reserve', 'bilt_obsidian', 'custom'].includes(
                   t.template_id
                 )
               )
@@ -551,284 +795,334 @@ export function PerksPage({
           </div>
         </div>
       ) : (
-        <div className="perks-stack">
-          {/* Portfolio ROI Hero Card */}
-          <div className="card hero-card" id="perks-roi-hero">
-            <div className="hero-top">
-              <div>
-                <div className="hero-label income-hero-label">
-                  <span className="income-label-icon" aria-hidden="true">
-                    <Sparkles size={13} />
-                  </span>
-                  <span>YTD Perks Redeemed</span>
-                </div>
-                <div
-                  className={`hero-amount tabular ${
-                    dashboard.total_ytd_redeemed > 0 ? 'income-val-pos' : ''
-                  }`}
-                >
-                  {formatCurrency(dashboard.total_ytd_redeemed)}
-                </div>
-                {dashboard.total_annual_fees > 0 && (
-                  <div
-                    className={`delta-badge ${
-                      dashboard.total_net_value >= 0 ? 'delta-down' : 'delta-flat'
-                    }`}
+        <div className="perks-spatial-wrap">
+          {/* Quick-Jump Card Chips (Mobile) */}
+          {dashboard.cards.length > 1 && (
+            <div className="spatial-card-chips" role="tablist" aria-label="Select credit card">
+              {dashboard.cards.map((card) => {
+                const isSelected = selectedCard?.id === card.id;
+                return (
+                  <button
+                    key={`chip-${card.id}`}
+                    id={`perk-chip-${card.id}`}
+                    type="button"
+                    role="tab"
+                    aria-selected={isSelected}
+                    className={`spatial-chip-btn ${isSelected ? 'active' : ''}`}
+                    onClick={() => handleSelectCard(card.id)}
                   >
-                    <span className="tabular">
-                      {dashboard.total_net_value >= 0
-                        ? `${formatSignedCurrency(dashboard.total_net_value)} net value above fees (${dashboard.overall_fee_offset_percent}%)`
-                        : `${formatCurrency(Math.abs(dashboard.total_net_value))} left to offset fees (${dashboard.overall_fee_offset_percent}%)`}
-                    </span>
-                  </div>
-                )}
-              </div>
-              <span className="pill pill-category tabular">
-                {dashboard.cards.length} {dashboard.cards.length === 1 ? 'card' : 'cards'}
-              </span>
-            </div>
-
-            {dashboard.total_annual_fees > 0 && (
-              <div className="perk-roi-bar-wrap" aria-label="Annual fee coverage">
-                <div className="perk-roi-bar-track">
-                  <div
-                    className="perk-roi-bar-fill"
-                    style={{
-                      width: `${Math.min(100, Math.max(2, dashboard.overall_fee_offset_percent ?? 0))}%`,
-                    }}
-                  />
-                </div>
-              </div>
-            )}
-
-            <div className="split-row">
-              <div className="split-stat">
-                <span className="split-stat-label">Annual Fees</span>
-                <span className="split-stat-val tabular">
-                  {formatCurrency(dashboard.total_annual_fees)}
-                </span>
-              </div>
-              <div className="split-stat">
-                <span className="split-stat-label">Available Now</span>
-                <span className="split-stat-val tabular">
-                  {formatCurrency(dashboard.total_available_now)}
-                </span>
-              </div>
-              <div className="split-stat">
-                <span className="split-stat-label">
-                  {dashboard.expiring_soon_count > 0
-                    ? `Expiring (${dashboard.expiring_soon_count})`
-                    : 'Expiring Soon'}
-                </span>
-                <span
-                  className={`split-stat-val tabular ${
-                    dashboard.expiring_soon_count > 0 ? 'perk-val-warn' : ''
-                  }`}
-                >
-                  {dashboard.expiring_soon_count > 0
-                    ? formatCurrency(dashboard.expiring_soon_value)
-                    : 'None'}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* Expiring Soon Alert Strip */}
-          {dashboard.expiring_perks.length > 0 && (
-            <div className="card perks-expiring-card" id="perks-expiring-card">
-              <div className="perks-expiring-header">
-                <div className="perks-expiring-title-wrap">
-                  <AlertTriangle size={15} className="perk-val-warn" />
-                  <h2 className="card-title" style={{ margin: 0 }}>
-                    Expiring Soon
-                  </h2>
-                </div>
-                <span className="card-meta tabular">
-                  {formatCurrency(dashboard.expiring_soon_value)} unused
-                </span>
-              </div>
-              <div className="perks-expiring-list">
-                {dashboard.expiring_perks.slice(0, 5).map((perk) => (
-                  <div key={`exp-${perk.id}`} className="perks-expiring-row">
-                    <button
-                      type="button"
-                      className="perks-expiring-info"
-                      onClick={() => openPerkDetail(perk)}
-                    >
-                      <span className="perks-expiring-name">{perk.name}</span>
-                      <span className="perks-expiring-meta tabular">
-                        {perk.card_name} • {formatCurrency(perk.remaining_amount)} left •{' '}
-                        <strong className="perk-val-warn" style={{ whiteSpace: 'nowrap' }}>
-                          {perk.days_remaining === 0
-                            ? 'Ends today'
-                            : `${perk.days_remaining}d left`}
-                        </strong>
-                      </span>
-                    </button>
-                    <button
-                      id={`exp-mark-${perk.id}`}
-                      type="button"
-                      className="btn btn-secondary btn-sm perk-mini-btn"
-                      disabled={busyPerkId === perk.id}
-                      onClick={() => void handleQuickToggleUsed(perk)}
-                    >
-                      <Check size={12} />
-                      <span>Used</span>
-                    </button>
-                  </div>
-                ))}
-              </div>
+                    <span>{shortCardChipName(card.card_name)}</span>
+                    {card.expiring_soon_count > 0 && (
+                      <span className="spatial-chip-badge tabular">{card.expiring_soon_count}</span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           )}
 
-          {/* Filter Strip */}
-          <div className="perks-filter-strip">
-            {dashboard.cards.length > 1 && (
-              <div className="date-range-pills" role="group" aria-label="Filter by card">
-                <button
-                  type="button"
-                  className={`date-pill ${selectedCardId === 'all' ? 'active' : ''}`}
-                  onClick={() => setSelectedCardId('all')}
-                >
-                  All Cards
-                </button>
-                {dashboard.cards.map((card) => (
-                  <button
-                    key={card.id}
-                    type="button"
-                    className={`date-pill ${selectedCardId === card.id ? 'active' : ''}`}
-                    onClick={() => setSelectedCardId(card.id)}
-                  >
-                    {card.card_name}
-                  </button>
-                ))}
-              </div>
-            )}
+          {/* Spatial Metallic Wallet Card Deck (Swipeable carousel on mobile, horizontal deck on desktop) */}
+          <div
+            ref={carouselRef}
+            className="spatial-deck"
+            onScroll={handleCarouselScroll}
+            aria-label="Credit card wallet deck"
+          >
+            {dashboard.cards.map((card) => {
+              const isSelected = selectedCard?.id === card.id;
+              const finish = detectPerkCardFinish(card);
+              const fillPct = Math.min(100, Math.max(card.ytd_redeemed > 0 ? 4 : 0, card.fee_offset_percent ?? 0));
 
-            <div className="segmented" role="tablist" aria-label="Filter perk status">
-              {(
-                [
-                  ['all', 'All'],
-                  ['available', 'Available'],
-                  ['expiring', 'Expiring'],
-                  ['used', 'Used'],
-                ] as [StatusFilter, string][]
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  id={`perks-status-${key}`}
-                  type="button"
-                  role="tab"
-                  aria-selected={statusFilter === key}
-                  className={`segmented-btn ${statusFilter === key ? 'active' : ''}`}
-                  onClick={() => setStatusFilter(key)}
+              return (
+                <div
+                  key={card.id}
+                  data-spatial-card={card.id}
+                  className={`spatial-deck-slot ${isSelected ? 'active' : 'inactive'}`}
                 >
-                  {label}
-                </button>
-              ))}
+                  <button
+                    id={`perk-deck-card-${card.id}`}
+                    type="button"
+                    aria-pressed={isSelected}
+                    className={`wallet-pass-tile finish-${finish} ${isSelected ? 'active' : 'inactive'}`}
+                    onClick={() => handleSelectCard(card.id)}
+                  >
+                    <div className="wallet-pass-sheen" aria-hidden="true" />
+                    <div className="wallet-pass-top">
+                      <div className="wallet-pass-title-col">
+                        <span className="wallet-pass-issuer">
+                          {card.issuer || card.institution_name || 'Credit Card'}
+                        </span>
+                        <span className="wallet-pass-name">{card.card_name}</span>
+                      </div>
+                      <span className="wallet-pass-mask tabular">
+                        <CreditCard size={14} />
+                        {card.account_mask ? `••${card.account_mask}` : 'Manual'}
+                      </span>
+                    </div>
+
+                    <div className="wallet-pass-bottom">
+                      <div className="wallet-pass-metrics">
+                        <div>
+                          <div className="wallet-pass-metric-lbl">Whole-Cycle Redeemed</div>
+                          <div className="wallet-pass-amount tabular">
+                            {formatPerkMoney(card.ytd_redeemed)}
+                            {card.annual_fee > 0 && (
+                              <span className="wallet-pass-fee">
+                                {' '}
+                                / {formatPerkMoney(card.annual_fee)} fee
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="wallet-pass-pills">
+                          {card.annual_fee > 0 && (
+                            <span className="wallet-pass-pill tabular">
+                              {formatSignedCurrency(card.net_value)} net
+                            </span>
+                          )}
+                          {card.expiring_soon_count > 0 ? (
+                            <span className="wallet-pass-pill wallet-pass-pill-warn tabular">
+                              <Clock size={10} />
+                              {card.expiring_soon_count} expiring
+                            </span>
+                          ) : (
+                            <span className="wallet-pass-count tabular">
+                              {card.used_perk_count}/{card.active_perk_count} used
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {card.annual_fee > 0 && (
+                        <div className="wallet-pass-bar-track">
+                          <div
+                            className="wallet-pass-bar-fill"
+                            style={{ width: `${fillPct}%` }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </button>
+                </div>
+              );
+            })}
+
+            <div className="spatial-deck-slot spatial-deck-add-slot">
+              <button
+                type="button"
+                className="spatial-add-card-tile"
+                onClick={() => openAddCardModal()}
+              >
+                <span className="spatial-add-icon">
+                  <Plus size={16} />
+                </span>
+                <strong>Add Card</strong>
+                <span>2026 Presets</span>
+              </button>
             </div>
           </div>
 
-          {/* Per-Card Perk Sections */}
-          {visibleCards.map((card) => {
-            const activePerks = card.perks.filter((p) => p.is_active);
-            const inactivePerks = card.perks.filter((p) => !p.is_active);
-            const filteredPerks = activePerks.filter(filterPerk);
-            const showHidden = Boolean(expandedHiddenCards[card.id]);
+          {/* Spatial Dots (Mobile) */}
+          {dashboard.cards.length > 1 && (
+            <div className="spatial-dots" aria-hidden="true">
+              {dashboard.cards.map((card) => (
+                <button
+                  key={`dot-${card.id}`}
+                  type="button"
+                  tabIndex={-1}
+                  className={`spatial-dot ${selectedCard?.id === card.id ? 'active' : ''}`}
+                  onClick={() => handleSelectCard(card.id)}
+                />
+              ))}
+            </div>
+          )}
 
-            return (
-              <div key={card.id} id={`perk-card-${card.id}`} className="card perk-card-section">
-                {/* Metallic Wallet Card Header */}
-                <div
-                  className="perk-card-banner"
-                  style={{
-                    background: `linear-gradient(135deg, ${card.card_color} 0%, #141416 100%)`,
-                  }}
-                >
-                  <div className="perk-card-banner-top">
-                    <div style={{ minWidth: 0 }}>
-                      <div className="perk-card-name-row">
-                        <CreditCard size={15} />
-                        <h2 className="perk-card-name">{card.card_name}</h2>
-                      </div>
-                      <div className="perk-card-sub">
-                        {card.account_name
-                          ? `${card.account_name} ••${card.account_mask}`
-                          : 'Not linked to a synced card (manual tracking)'}
-                      </div>
+          {/* Strictly Selected Card Workspace */}
+          {selectedCard && (
+            <div
+              key={selectedCard.id}
+              id={`perk-card-${selectedCard.id}`}
+              className="selected-card-workspace"
+            >
+              {/* Selected Card Cycle Basis & Whole-Cycle ROI Summary */}
+              <div className="card selected-card-summary">
+                <div className="selected-card-summary-top">
+                  <div style={{ minWidth: 0 }}>
+                    <div className="selected-card-title-row">
+                      <h2 className="selected-card-name">{selectedCard.card_name}</h2>
+                      {selectedCard.cycle_summary && (
+                        <span className="perk-cycle-summary-pill">
+                          <Calendar size={11} />
+                          {selectedCard.cycle_summary}
+                        </span>
+                      )}
                     </div>
-
-                    <div className="perk-card-banner-actions">
-                      <button
-                        id={`edit-perk-card-${card.id}`}
-                        type="button"
-                        className="perk-banner-btn"
-                        title="Edit card settings"
-                        onClick={() => openEditCardModal(card)}
-                      >
-                        <Pencil size={13} />
-                        <span>Edit</span>
-                      </button>
-                      <button
-                        id={`add-perk-for-${card.id}`}
-                        type="button"
-                        className="perk-banner-btn"
-                        title="Add custom perk"
-                        onClick={() => openAddPerkModal(card)}
-                      >
-                        <Plus size={13} />
-                        <span>Perk</span>
-                      </button>
+                    <div className="selected-card-meta">
+                      {selectedCard.account_name
+                        ? `Linked to ${selectedCard.account_name} ••${selectedCard.account_mask}`
+                        : 'Manual tracking (link card in Edit)'}{' '}
+                      • Renews {MONTHS_SHORT[Math.max(0, selectedCard.renewal_month - 1)]}{' '}
+                      {selectedCard.renewal_day}
                     </div>
                   </div>
 
-                  <div className="perk-card-roi-grid tabular">
-                    <div>
-                      <div className="perk-card-roi-lbl">Annual Fee</div>
-                      <div className="perk-card-roi-val">{formatCurrency(card.annual_fee)}</div>
-                    </div>
-                    <div>
-                      <div className="perk-card-roi-lbl">Redeemed YTD</div>
-                      <div className="perk-card-roi-val perk-roi-pos">
-                        {formatCurrency(card.ytd_redeemed)}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="perk-card-roi-lbl">Net ROI</div>
-                      <div
-                        className={`perk-card-roi-val ${
-                          card.net_value >= 0 ? 'perk-roi-pos' : ''
-                        }`}
-                      >
-                        {formatSignedCurrency(card.net_value)}
-                      </div>
-                    </div>
+                  <div className="selected-card-actions">
+                    <button
+                      id={`edit-perk-card-${selectedCard.id}`}
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => openEditCardModal(selectedCard)}
+                    >
+                      <Pencil size={13} />
+                      Edit
+                    </button>
+                    <button
+                      id={`add-perk-for-${selectedCard.id}`}
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => openAddPerkModal(selectedCard)}
+                    >
+                      <Plus size={13} />
+                      Perk
+                    </button>
                   </div>
-
-                  {card.annual_fee > 0 && (
-                    <div className="perk-card-fee-bar">
-                      <div
-                        className="perk-card-fee-fill"
-                        style={{
-                          width: `${Math.min(100, Math.max(2, card.fee_offset_percent ?? 0))}%`,
-                        }}
-                      />
-                    </div>
-                  )}
                 </div>
 
-                {/* Perks List */}
-                {filteredPerks.length === 0 ? (
+                <div className="selected-card-stats-grid tabular">
+                  <div>
+                    <span className="selected-stat-lbl">Cycle Used</span>
+                    <div className="selected-stat-val">
+                      {formatPerkMoney(selectedCard.ytd_redeemed)}
+                      <span className="selected-stat-sub">
+                        {' '}
+                        / {formatPerkMoney(selectedCard.annual_potential)}
+                      </span>
+                    </div>
+                  </div>
+                  <div>
+                    <span className="selected-stat-lbl">Open Now</span>
+                    <div className="selected-stat-val perk-val-credit">
+                      {formatPerkMoney(selectedCard.current_cycle_available)}
+                    </div>
+                  </div>
+                  <div>
+                    <span className="selected-stat-lbl">Net vs Fee</span>
+                    <div
+                      className={`selected-stat-val ${
+                        selectedCard.net_value >= 0 ? 'income-val-pos' : ''
+                      }`}
+                    >
+                      {formatSignedCurrency(selectedCard.net_value)}
+                    </div>
+                  </div>
+                  <div className="selected-stat-desktop-only">
+                    <span className="selected-stat-lbl">Fee Offset</span>
+                    <div className="selected-stat-val income-val-pos">
+                      {selectedCard.fee_offset_percent !== null
+                        ? `${selectedCard.fee_offset_percent}%`
+                        : 'No fee'}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Card-Scoped Expiring Banner (ONLY for this selected card) */}
+              {selectedCard.expiring_soon_count > 0 && (
+                <button
+                  id={`card-expiring-banner-${selectedCard.id}`}
+                  type="button"
+                  className="card-expiring-banner"
+                  onClick={() =>
+                    setStatusFilter((prev) => (prev === 'expiring' ? 'all' : 'expiring'))
+                  }
+                >
+                  <div className="card-expiring-left">
+                    <span className="card-expiring-icon" aria-hidden="true">
+                      <Clock size={14} />
+                    </span>
+                    <div style={{ minWidth: 0 }}>
+                      <div className="card-expiring-title">
+                        {selectedCard.expiring_soon_count}{' '}
+                        {selectedCard.expiring_soon_count === 1 ? 'perk' : 'perks'} expiring soon on{' '}
+                        {shortCardChipName(selectedCard.card_name)}
+                      </div>
+                      <div className="card-expiring-sub tabular">
+                        {formatPerkMoney(selectedExpiringValue)} unused in current period
+                      </div>
+                    </div>
+                  </div>
+                  <span className="card-expiring-cta">
+                    {statusFilter === 'expiring' ? 'Show All' : 'Filter'}
+                    <ChevronRight size={14} />
+                  </span>
+                </button>
+              )}
+
+              {/* Card-Scoped Status Filter */}
+              <div className="perks-filter-strip">
+                <div className="segmented" role="tablist" aria-label="Filter perk status">
+                  {(
+                    [
+                      ['all', `All (${selectedActivePerks.length})`],
+                      ['available', `Open (${selectedAvailableCount})`],
+                      ['expiring', `Expiring (${selectedCard.expiring_soon_count})`],
+                      ['used', `Used (${selectedCard.used_perk_count})`],
+                    ] as [StatusFilter, string][]
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      id={`perks-status-${key}`}
+                      type="button"
+                      role="tab"
+                      aria-selected={statusFilter === key}
+                      className={`segmented-btn ${statusFilter === key ? 'active' : ''}`}
+                      onClick={() => setStatusFilter(key)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <span className="card-meta perks-desktop-hint">
+                  Tap any perk to view cycle history or log usage
+                </span>
+              </div>
+
+              {/* Grouped Inset List of ONLY Selected Card's Perks */}
+              <div className="card perk-grouped-list">
+                {selectedFilteredPerks.length === 0 ? (
                   <div className="perk-empty-list">
-                    {activePerks.length === 0
-                      ? 'No active perks on this card yet. Tap + Perk to add one.'
-                      : 'No perks match the current status filter.'}
+                    {selectedActivePerks.length === 0 ? (
+                      'No active perks on this card yet. Tap + Perk to add one.'
+                    ) : (
+                      <>
+                        No perks match this filter for <strong>{selectedCard.card_name}</strong>.{' '}
+                        <button
+                          type="button"
+                          className="perk-link-btn"
+                          onClick={() => setStatusFilter('all')}
+                        >
+                          Show all {selectedActivePerks.length}
+                        </button>
+                      </>
+                    )}
                   </div>
                 ) : (
                   <div className="perk-rows-list">
-                    {filteredPerks.map((perk) => {
+                    {selectedFilteredPerks.map((perk) => {
                       const isBusy = busyPerkId === perk.id;
                       const firstMatch = perk.matched_transactions[0] ?? null;
+                      const periods = perk.cycle_periods ?? [];
+                      const completedPeriods = periods.filter((s) => s.status === 'used').length;
+                      const isAnniv = perk.cycle_type === 'anniversary';
+                      const cycleBadgeText =
+                        perk.cycle_type === 'anniversary'
+                          ? 'Billable Yr'
+                          : perk.cycle_type === 'multi_year'
+                            ? `${perk.multi_year_interval}-Yr`
+                            : 'Calendar Yr';
+                      const curPeriodShort =
+                        periods.find((s) => s.is_current)?.short_label || 'Used';
 
                       return (
                         <div
@@ -836,7 +1130,7 @@ export function PerksPage({
                           id={`perk-row-${perk.id}`}
                           role="button"
                           tabIndex={0}
-                          className={`perk-row ${perk.status === 'used' ? 'is-used' : ''}`}
+                          className={`perk-row-v2 ${perk.status === 'used' ? 'is-used' : ''}`}
                           onClick={() => openPerkDetail(perk)}
                           onKeyDown={(e) => {
                             if (e.target !== e.currentTarget) return;
@@ -846,11 +1140,18 @@ export function PerksPage({
                             }
                           }}
                         >
-                          <div className="perk-row-main">
-                            <div className="perk-row-top">
+                          <div className="perk-row-v2-top">
+                            <div className="perk-row-v2-info">
                               <div className="perk-row-title-group">
                                 <span className="perk-row-name">{perk.name}</span>
-                                <span className="pill pill-category">{perk.cadence_label}</span>
+                                <span
+                                  className={`perk-cycle-badge ${
+                                    isAnniv ? 'is-anniversary' : 'is-calendar'
+                                  }`}
+                                >
+                                  <Calendar size={10} />
+                                  {cycleBadgeText}
+                                </span>
                                 {perk.is_expiring_soon && (
                                   <span className="pill pill-pending tabular">
                                     <Clock size={10} style={{ marginRight: 3 }} />
@@ -861,135 +1162,146 @@ export function PerksPage({
                                 )}
                               </div>
 
-                              <div className="perk-row-amounts tabular">
-                                <strong>{formatCurrency(perk.used_amount)}</strong>
-                                <span className="perk-row-of">
-                                  {' '}
-                                  / {formatCurrency(perk.allowance)}
+                              <div className="perk-row-meta">
+                                <span className="tabular perk-current-window">
+                                  {periods.length > 1
+                                    ? `${perk.period_label}: ${formatPerkMoney(perk.used_amount)}/${formatPerkMoney(perk.allowance)}`
+                                    : perk.period_label}
                                 </span>
+                                {perk.usage_source === 'auto' && firstMatch && (
+                                  <span className="perk-match-chip">
+                                    {firstMatch.is_paired_offset && <Link2 size={10} />}
+                                    <span>
+                                      Auto: {firstMatch.merchant_name} ({formatShortDate(firstMatch.date)})
+                                      {perk.matched_transactions.length > 1
+                                        ? ` +${perk.matched_transactions.length - 1}`
+                                        : ''}
+                                    </span>
+                                  </span>
+                                )}
+                                {perk.usage_source === 'manual' && (
+                                  <span className="perk-manual-chip">
+                                    Manual{perk.manual_note ? ` · ${perk.manual_note}` : ''}
+                                  </span>
+                                )}
+                                {perk.usage_source === 'none' && perk.tracking_mode === 'manual' && (
+                                  <span className="perk-hint-chip">In-app benefit</span>
+                                )}
                               </div>
                             </div>
 
-                            <div className="progress-track" style={{ marginTop: 6 }}>
-                              <div
-                                className="progress-fill"
-                                style={{
-                                  width: `${Math.max(perk.usage_percent, perk.used_amount > 0 ? 4 : 0)}%`,
-                                  background:
-                                    perk.status === 'used'
-                                      ? 'var(--checking-color)'
-                                      : perk.is_expiring_soon
-                                        ? 'var(--warn-ink)'
-                                        : 'var(--credit-color)',
-                                }}
-                              />
-                            </div>
-
-                            <div className="perk-row-meta">
-                              <span className="tabular">{perk.period_label}</span>
-                              {perk.usage_source === 'auto' && firstMatch && (
-                                <span className="perk-match-chip">
-                                  {firstMatch.is_paired_offset && <Link2 size={10} />}
-                                  <span>
-                                    Auto: {firstMatch.merchant_name} ({formatShortDate(firstMatch.date)})
-                                    {perk.matched_transactions.length > 1
-                                      ? ` +${perk.matched_transactions.length - 1}`
-                                      : ''}
+                            <div className="perk-row-v2-right">
+                              <div className="perk-cycle-total tabular">
+                                <div className="perk-cycle-total-main">
+                                  <strong>{formatPerkMoney(perk.cycle_used)}</strong>
+                                  <span className="perk-row-of">
+                                    {' '}
+                                    / {formatPerkMoney(perk.cycle_total || perk.annual_potential)}
                                   </span>
-                                </span>
-                              )}
-                              {perk.usage_source === 'manual' && (
-                                <span className="perk-manual-chip">
-                                  Manual{perk.manual_note ? ` · ${perk.manual_note}` : ''}
-                                </span>
-                              )}
-                              {perk.usage_source === 'none' && perk.tracking_mode === 'manual' && (
-                                <span className="perk-hint-chip">In-app benefit</span>
-                              )}
+                                </div>
+                                <div className="perk-cycle-total-sub">
+                                  {periods.length > 1
+                                    ? `${completedPeriods}/${periods.length} periods · ${Math.round(perk.cycle_percent)}%`
+                                    : `${Math.round(perk.cycle_percent)}% of cycle`}
+                                </div>
+                              </div>
+
+                              <div className="perk-row-action">
+                                {perk.status === 'used' && perk.usage_source === 'auto' ? (
+                                  <span className="pill pill-verified">Auto-Used ✓</span>
+                                ) : perk.status === 'used' && perk.usage_source === 'manual' ? (
+                                  <button
+                                    id={`perk-quick-toggle-${perk.id}`}
+                                    type="button"
+                                    className="btn btn-secondary btn-sm perk-toggle-btn"
+                                    disabled={isBusy}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      void handleQuickToggleUsed(perk);
+                                    }}
+                                  >
+                                    <RotateCcw size={12} />
+                                    <span>Undo</span>
+                                  </button>
+                                ) : (
+                                  <button
+                                    id={`perk-quick-toggle-${perk.id}`}
+                                    type="button"
+                                    className="btn btn-primary btn-sm perk-mark-btn"
+                                    disabled={isBusy}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      void handleQuickToggleUsed(perk);
+                                    }}
+                                  >
+                                    <Check size={11} strokeWidth={2.6} />
+                                    <span>
+                                      {isBusy
+                                        ? 'Saving…'
+                                        : periods.length > 1 && periods.length <= 4
+                                          ? `Mark ${curPeriodShort}`
+                                          : 'Mark Used'}
+                                    </span>
+                                  </button>
+                                )}
+                              </div>
                             </div>
                           </div>
 
-                          <div className="perk-row-action">
-                            {perk.status === 'used' && perk.usage_source === 'auto' ? (
-                              <span className="pill pill-verified">Used ✓</span>
-                            ) : perk.status === 'used' && perk.usage_source === 'manual' ? (
-                              <button
-                                id={`perk-quick-toggle-${perk.id}`}
-                                type="button"
-                                className="btn btn-secondary btn-sm perk-toggle-btn"
-                                disabled={isBusy}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  void handleQuickToggleUsed(perk);
-                                }}
-                              >
-                                <RotateCcw size={12} />
-                                <span>Undo</span>
-                              </button>
-                            ) : (
-                              <button
-                                id={`perk-quick-toggle-${perk.id}`}
-                                type="button"
-                                className="pill pill-confirm-btn pill-confirm-mid"
-                                disabled={isBusy}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  void handleQuickToggleUsed(perk);
-                                }}
-                              >
-                                <Check size={11} strokeWidth={2.6} />
-                                <span>{isBusy ? 'Saving…' : 'Mark Used'}</span>
-                              </button>
-                            )}
-                          </div>
+                          {/* Whole-Cycle Segmented Progress Track */}
+                          {renderCycleSegments(perk)}
                         </div>
                       );
                     })}
                   </div>
                 )}
-
-                {inactivePerks.length > 0 && (
-                  <div className="card-disclosure" style={{ marginTop: 6 }}>
-                    <button
-                      type="button"
-                      className="card-disclosure-btn"
-                      aria-expanded={showHidden}
-                      onClick={() =>
-                        setExpandedHiddenCards((prev) => ({ ...prev, [card.id]: !prev[card.id] }))
-                      }
-                    >
-                      <span className="card-disclosure-left">
-                        <span className="card-disclosure-meta">
-                          Hidden perks ({inactivePerks.length})
-                        </span>
-                      </span>
-                      <ChevronDown
-                        size={15}
-                        className={`disclosure-chevron ${showHidden ? 'open' : ''}`}
-                      />
-                    </button>
-                    {showHidden && (
-                      <div className="perk-rows-list" style={{ marginTop: 6 }}>
-                        {inactivePerks.map((perk) => (
-                          <button
-                            key={perk.id}
-                            type="button"
-                            className="perk-hidden-row"
-                            onClick={() => openPerkDetail(perk)}
-                          >
-                            <span>{perk.name}</span>
-                            <span className="card-meta tabular">
-                              {formatCurrency(perk.amount)} • {perk.cadence_label}
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
               </div>
-            );
-          })}
+
+              {/* Hidden / Optional Perks for Selected Card */}
+              {selectedInactivePerks.length > 0 && (
+                <div className="card" style={{ padding: '10px 14px' }}>
+                  <button
+                    type="button"
+                    className="card-disclosure-btn"
+                    aria-expanded={showHiddenForSelected}
+                    onClick={() =>
+                      setExpandedHiddenCards((prev) => ({
+                        ...prev,
+                        [selectedCard.id]: !prev[selectedCard.id],
+                      }))
+                    }
+                  >
+                    <span className="card-disclosure-left">
+                      <span className="card-disclosure-meta">
+                        Hidden / Optional perks ({selectedInactivePerks.length})
+                      </span>
+                    </span>
+                    <ChevronDown
+                      size={15}
+                      className={`disclosure-chevron ${showHiddenForSelected ? 'open' : ''}`}
+                    />
+                  </button>
+                  {showHiddenForSelected && (
+                    <div className="perk-rows-list" style={{ marginTop: 8 }}>
+                      {selectedInactivePerks.map((perk) => (
+                        <button
+                          key={perk.id}
+                          type="button"
+                          className="perk-hidden-row"
+                          onClick={() => openPerkDetail(perk)}
+                        >
+                          <span>{perk.name}</span>
+                          <span className="card-meta tabular">
+                            {formatPerkMoney(perk.amount)} • {perk.cadence_label}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -1485,7 +1797,7 @@ export function PerksPage({
                   {activePerk.name}
                 </h2>
                 <div className="card-meta">
-                  {activePerk.card_name} • {activePerk.period_label}
+                  {activePerk.card_name} • {activePerk.cycle_label || activePerk.period_label}
                 </div>
               </div>
               <button
@@ -1505,19 +1817,35 @@ export function PerksPage({
 
             <div className="perk-detail-summary">
               <div>
-                <div className="card-meta">Current Period Used</div>
+                <div className="card-meta">Whole Cycle Used</div>
                 <div className="perk-detail-big tabular">
-                  {formatCurrency(activePerk.used_amount)}{' '}
-                  <span>/ {formatCurrency(activePerk.allowance)}</span>
+                  {formatPerkMoney(activePerk.cycle_used)}{' '}
+                  <span>/ {formatPerkMoney(activePerk.cycle_total || activePerk.annual_potential)}</span>
                 </div>
               </div>
               <div style={{ textAlign: 'right' }}>
-                <div className="card-meta">YTD Redeemed</div>
-                <div className="perk-detail-ytd tabular income-val-pos">
-                  {formatCurrency(activePerk.ytd_redeemed)}
+                <div className="card-meta">Current ({activePerk.period_label})</div>
+                <div className="perk-detail-ytd tabular">
+                  {formatPerkMoney(activePerk.used_amount)}{' '}
+                  <span style={{ fontWeight: 500, color: 'var(--ink-muted)', fontSize: 13 }}>
+                    / {formatPerkMoney(activePerk.allowance)}
+                  </span>
                 </div>
               </div>
             </div>
+
+            {(activePerk.cycle_periods?.length ?? 0) > 1 && (
+              <div className="perk-detail-history">
+                <div className="perk-detail-history-hdr">
+                  <span>Cycle History ({activePerk.cycle_label})</span>
+                  <span className="card-meta">Tap any period to edit</span>
+                </div>
+                {renderCycleSegments(activePerk, {
+                  selectedKey: usagePeriodKey || activePerk.period_key,
+                  onSelect: handleSelectDetailPeriod,
+                })}
+              </div>
+            )}
 
             {activePerk.matched_transactions.length > 0 && (
               <div className="perk-matched-box">
@@ -1571,7 +1899,8 @@ export function PerksPage({
               <form onSubmit={handleSaveManualUsage}>
                 <div className="form-field">
                   <label htmlFor="perk-usage-amount-input" className="form-label">
-                    Amount Used in {activePerk.period_label} ($)
+                    Amount Used in {usagePeriodLabel || activePerk.period_label} (max{' '}
+                    {formatPerkMoney(usagePeriodAllowance || activePerk.allowance)})
                   </label>
                   <input
                     id="perk-usage-amount-input"
@@ -1596,7 +1925,8 @@ export function PerksPage({
                   />
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                  {activePerk.usage_source === 'manual' ? (
+                  {activePerk.usage_source === 'manual' ||
+                  (usagePeriodKey && usagePeriodKey !== activePerk.period_key) ? (
                     <button
                       id="perk-reset-override-btn"
                       type="button"

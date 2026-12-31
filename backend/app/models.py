@@ -453,6 +453,8 @@ PerkTrackingMode = Literal["hybrid", "manual"]
 PerkMatchSign = Literal["credit", "charge", "any"]
 PerkStatus = Literal["available", "partial", "used"]
 PerkUsageSource = Literal["auto", "manual", "none"]
+PerkCycleType = Literal["calendar", "anniversary", "multi_year"]
+PerkPeriodSegmentStatus = Literal["used", "partial", "available", "missed", "future"]
 
 
 class PerkTemplateItemOut(BaseModel):
@@ -487,6 +489,17 @@ class PerkMatchedTransactionOut(BaseModel):
     amount: float
     credited_value: float
     is_paired_offset: bool = False
+
+
+class PerkCyclePeriodOut(BaseModel):
+    period_key: str
+    short_label: str
+    period_label: str
+    allowance: float
+    used_amount: float
+    status: PerkPeriodSegmentStatus
+    is_current: bool = False
+    is_future: bool = False
 
 
 class CardPerkOut(BaseModel):
@@ -524,9 +537,15 @@ class CardPerkOut(BaseModel):
     status: PerkStatus
     is_expiring_soon: bool
     matched_transactions: list[PerkMatchedTransactionOut]
-    # Full current-year / membership-year aggregates for ROI
+    # Full current-year / membership-year aggregates for ROI & whole-cycle tracking
     ytd_redeemed: float
     annual_potential: float
+    cycle_type: PerkCycleType = "calendar"
+    cycle_label: str = ""
+    cycle_used: float = 0.0
+    cycle_total: float = 0.0
+    cycle_percent: float = 0.0
+    cycle_periods: list[PerkCyclePeriodOut] = Field(default_factory=list)
 
 
 class CardPerkProfileOut(BaseModel):
@@ -542,6 +561,7 @@ class CardPerkProfileOut(BaseModel):
     renewal_month: int
     renewal_day: int
     card_color: str
+    cycle_summary: str = ""
     active_perk_count: int
     used_perk_count: int
     expiring_soon_count: int

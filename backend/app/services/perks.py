@@ -16,6 +16,8 @@ from app.models import (
     CreateCardPerkProfileRequest,
     CreateCardPerkRequest,
     PerkCadence,
+    PerkCyclePeriodOut,
+    PerkCycleType,
     PerkMatchedTransactionOut,
     PerksDashboardResponse,
     PerkTemplateItemOut,
@@ -240,6 +242,157 @@ _RAW_CARD_TEMPLATES: list[dict[str, Any]] = [
         ],
     },
     {
+        "template_id": "chase_sapphire_reserve",
+        "card_name": "Chase Sapphire Reserve",
+        "issuer": "Chase",
+        "annual_fee": 795.0,
+        "card_color": "#172554",
+        "tagline": "$300 billable-yr travel credit, $500 The Edit, $300 dining, $300 StubHub, DoorDash, Lyft, Peloton & Apple",
+        "perks": [
+            {
+                "name": "Annual Travel Credit",
+                "description": "Up to $300 per cardmember anniversary (billable) year automatically applied to travel purchases",
+                "amount": 300.0,
+                "cadence": "annual_anniversary",
+                "tracking_mode": "hybrid",
+                "match_keywords": [
+                    "travel credit",
+                    "annual travel credit",
+                    "chase travel credit",
+                    "sapphire travel credit",
+                ],
+                "match_sign": "credit",
+            },
+            {
+                "name": "The Edit Hotel Credit",
+                "description": "Up to $500 per calendar year ($250 per prepaid 2+ night booking with The Edit by Chase Travel)",
+                "amount": 500.0,
+                "cadence": "annual_calendar",
+                "tracking_mode": "hybrid",
+                "match_keywords": [
+                    "the edit",
+                    "edit hotel",
+                    "chase travel",
+                    "cl *chase travel",
+                ],
+                "match_sign": "credit",
+            },
+            {
+                "name": "Exclusive Tables Dining Credit",
+                "description": "Up to $150 semi-annually ($300/calendar year) at Sapphire Reserve Exclusive Tables on OpenTable",
+                "amount": 150.0,
+                "cadence": "semiannual",
+                "tracking_mode": "hybrid",
+                "match_keywords": [
+                    "exclusive tables",
+                    "sapphire dining",
+                    "dining credit",
+                    "opentable",
+                ],
+                "match_sign": "credit",
+            },
+            {
+                "name": "StubHub / viagogo Credit",
+                "description": "Up to $150 semi-annually ($300/calendar year) on eligible StubHub or viagogo purchases",
+                "amount": 150.0,
+                "cadence": "semiannual",
+                "tracking_mode": "hybrid",
+                "match_keywords": ["stubhub", "viagogo"],
+                "match_sign": "credit",
+            },
+            {
+                "name": "DoorDash Monthly Promos",
+                "description": "Up to $35/month ($15 any-order + two $10 non-restaurant promos) with complimentary DashPass",
+                "amount": 35.0,
+                "cadence": "monthly",
+                "tracking_mode": "manual",
+                "match_keywords": [],
+                "match_sign": "credit",
+            },
+            {
+                "name": "Lyft In-App Credit",
+                "description": "Up to $10/month ($120/calendar year) in Lyft ride credits when paying with Sapphire Reserve",
+                "amount": 10.0,
+                "cadence": "monthly",
+                "tracking_mode": "manual",
+                "match_keywords": [],
+                "match_sign": "credit",
+            },
+            {
+                "name": "Peloton Membership Credit",
+                "description": "Up to $10/month ($120/calendar year) statement credit toward eligible Peloton memberships",
+                "amount": 10.0,
+                "cadence": "monthly",
+                "tracking_mode": "hybrid",
+                "match_keywords": ["peloton"],
+                "match_sign": "credit",
+            },
+            {
+                "name": "Apple TV+ & Apple Music",
+                "description": "Complimentary Apple TV+ ($180) and Apple Music ($144) subscriptions ($324/yr value when activated)",
+                "amount": 324.0,
+                "cadence": "annual_calendar",
+                "tracking_mode": "manual",
+                "match_keywords": [],
+                "match_sign": "credit",
+            },
+            {
+                "name": "Global Entry / TSA PreCheck / NEXUS",
+                "description": "Up to $120 statement credit every 4 years for application or renewal fees",
+                "amount": 120.0,
+                "cadence": "multi_year",
+                "multi_year_interval": 4,
+                "tracking_mode": "hybrid",
+                "match_keywords": [
+                    "global entry",
+                    "tsa precheck",
+                    "tsa pre",
+                    "nexus",
+                    "cbp trusted traveler",
+                ],
+                "match_sign": "credit",
+            },
+        ],
+    },
+    {
+        "template_id": "bilt_obsidian",
+        "card_name": "Bilt Obsidian",
+        "issuer": "Bilt Rewards",
+        "annual_fee": 95.0,
+        "card_color": "#18181B",
+        "tagline": "$50 semi-annual hotel credit (converts to $100 anniversary Bilt Cash in 2027) & Rent Day perks",
+        "perks": [
+            {
+                "name": "Bilt Travel Hotel Credit",
+                "description": "Up to $50 every 6 months ($100/calendar year) on 2+ night Bilt Travel bookings (converts to $100 Anniversary Bilt Cash at your 2027 anniversary)",
+                "amount": 50.0,
+                "cadence": "semiannual",
+                "tracking_mode": "hybrid",
+                "match_keywords": ["bilt travel", "bilt hotel"],
+                "match_sign": "credit",
+            },
+            {
+                "name": "Monthly Bilt Cash / Rent Day Perk",
+                "description": "Track your monthly Rent Day bonus or Bilt Cash redemption (edit value anytime)",
+                "amount": 15.0,
+                "cadence": "monthly",
+                "tracking_mode": "manual",
+                "match_keywords": [],
+                "match_sign": "credit",
+            },
+            {
+                "name": "Annual Bilt Cash Credit (2027+)",
+                "description": "$100 annual Bilt Cash awarded on your card anniversary starting in 2027 (enable from Hidden Perks once active on your card)",
+                "amount": 100.0,
+                "cadence": "annual_anniversary",
+                "tracking_mode": "manual",
+                "match_keywords": [],
+                "match_sign": "credit",
+                "is_active": False,
+            },
+        ],
+    },
+    {
         "template_id": "chase_sapphire_preferred",
         "card_name": "Chase Sapphire Preferred",
         "issuer": "Chase",
@@ -293,34 +446,6 @@ _RAW_CARD_TEMPLATES: list[dict[str, Any]] = [
                     "nexus",
                     "cbp trusted traveler",
                 ],
-                "match_sign": "credit",
-            },
-        ],
-    },
-    {
-        "template_id": "bilt_obsidian",
-        "card_name": "Bilt Obsidian",
-        "issuer": "Bilt Rewards",
-        "annual_fee": 95.0,
-        "card_color": "#18181B",
-        "tagline": "Semi-annual $50 Bilt Travel hotel credit & monthly Rent Day / Bilt Cash benefits",
-        "perks": [
-            {
-                "name": "Bilt Travel Hotel Credit",
-                "description": "Up to $50 every 6 months ($100/year) on eligible 2+ night Bilt Travel Portal hotel bookings",
-                "amount": 50.0,
-                "cadence": "semiannual",
-                "tracking_mode": "hybrid",
-                "match_keywords": ["bilt travel", "bilt hotel"],
-                "match_sign": "credit",
-            },
-            {
-                "name": "Monthly Bilt Cash / Rent Day Perk",
-                "description": "Track your monthly Rent Day bonus or Bilt Cash redemption (edit value anytime)",
-                "amount": 15.0,
-                "cadence": "monthly",
-                "tracking_mode": "manual",
-                "match_keywords": [],
                 "match_sign": "credit",
             },
         ],
@@ -399,7 +524,8 @@ def list_card_templates() -> list[CardPerkTemplateOut]:
             ann_val = _annualized_perk_value(
                 float(p["amount"]), str(p["cadence"]), dec_bonus, interval
             )
-            annual_total += ann_val
+            if p.get("is_active", True):
+                annual_total += ann_val
             perks_out.append(
                 PerkTemplateItemOut(
                     name=p["name"],
@@ -602,6 +728,134 @@ def list_ytd_periods(
             multi_year_interval,
         )
     ]
+
+
+_MONTH_INITIALS = ["J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"]
+
+
+def list_full_cycle_periods(
+    cadence: str,
+    today: date,
+    amount: float,
+    december_bonus_amount: float = 0.0,
+    renewal_month: int = 1,
+    renewal_day: int = 1,
+    multi_year_interval: int = 4,
+) -> list[tuple[PeriodWindow, str, bool]]:
+    """Return every window in the perk's full cycle as (window, short_label, is_future)."""
+    y, m = today.year, today.month
+    if cadence == "monthly":
+        out: list[tuple[PeriodWindow, str, bool]] = []
+        for month_idx in range(1, 13):
+            start = date(y, month_idx, 1)
+            end = date(y, month_idx, calendar.monthrange(y, month_idx)[1])
+            allowance = round(amount + (december_bonus_amount if month_idx == 12 else 0.0), 2)
+            out.append(
+                (
+                    PeriodWindow(
+                        period_key=f"{y:04d}-{month_idx:02d}",
+                        period_label=start.strftime("%b %Y"),
+                        start_date=start,
+                        end_date=end,
+                        allowance=allowance,
+                    ),
+                    _MONTH_INITIALS[month_idx - 1],
+                    month_idx > m,
+                )
+            )
+        return out
+
+    if cadence == "quarterly":
+        current_q = (m - 1) // 3 + 1
+        out = []
+        for q in range(1, 5):
+            sm = (q - 1) * 3 + 1
+            em = sm + 2
+            out.append(
+                (
+                    PeriodWindow(
+                        period_key=f"{y:04d}-Q{q}",
+                        period_label=f"Q{q} {y}",
+                        start_date=date(y, sm, 1),
+                        end_date=date(y, em, calendar.monthrange(y, em)[1]),
+                        allowance=round(amount, 2),
+                    ),
+                    f"Q{q}",
+                    q > current_q,
+                )
+            )
+        return out
+
+    if cadence == "semiannual":
+        current_h = 1 if m <= 6 else 2
+        return [
+            (
+                PeriodWindow(
+                    period_key=f"{y:04d}-H1",
+                    period_label=f"Jan–Jun {y}",
+                    start_date=date(y, 1, 1),
+                    end_date=date(y, 6, 30),
+                    allowance=round(amount, 2),
+                ),
+                "H1",
+                False,
+            ),
+            (
+                PeriodWindow(
+                    period_key=f"{y:04d}-H2",
+                    period_label=f"Jul–Dec {y}",
+                    start_date=date(y, 7, 1),
+                    end_date=date(y, 12, 31),
+                    allowance=round(amount, 2),
+                ),
+                "H2",
+                current_h < 2,
+            ),
+        ]
+
+    cur = resolve_current_period(
+        cadence=cadence,
+        today=today,
+        amount=amount,
+        december_bonus_amount=december_bonus_amount,
+        renewal_month=renewal_month,
+        renewal_day=renewal_day,
+        multi_year_interval=multi_year_interval,
+    )
+    if cadence == "annual_anniversary":
+        short_lbl = "Billable Yr"
+    elif cadence == "multi_year":
+        short_lbl = f"{max(2, multi_year_interval)}-Yr"
+    else:
+        short_lbl = str(y)
+    return [(cur, short_lbl, False)]
+
+
+def _resolve_cycle_metadata(
+    cadence: str,
+    today: date,
+    current_win: PeriodWindow,
+    multi_year_interval: int = 4,
+) -> tuple[PerkCycleType, str]:
+    if cadence == "annual_anniversary":
+        return "anniversary", f"Billable Yr ({current_win.period_label})"
+    if cadence == "multi_year":
+        interval = max(2, multi_year_interval)
+        return "multi_year", f"Rolling {interval}-Yr ({current_win.start_date.year}–{current_win.end_date.year})"
+    return "calendar", f"{today.year} Calendar Yr"
+
+
+def _build_card_cycle_summary(perks: list[CardPerkOut]) -> str:
+    active = [p for p in perks if p.is_active]
+    has_cal = any(p.cycle_type == "calendar" for p in active)
+    has_anniv = any(p.cycle_type == "anniversary" for p in active)
+    if has_cal and has_anniv:
+        return "Mixed: Billable + Calendar Yr"
+    if has_anniv:
+        return "Billable (Anniversary) Year"
+    if has_cal:
+        return "Calendar Year (Jan–Dec)"
+    return "Custom Cycle"
 
 
 def _parse_keywords(raw: str | None) -> list[str]:
@@ -870,8 +1124,8 @@ def build_perks_dashboard(
             days_rem = max(0, (current_win.end_date - today).days)
             expiring = _is_expiring_soon(cadence, days_rem, remaining_amt, is_active)
 
-            # Compute honest YTD redeemed across all elapsed periods of the current year
-            ytd_windows = list_ytd_periods(
+            # Compute full-cycle period breakdown and honest YTD redeemed in a single pass
+            full_cycle = list_full_cycle_periods(
                 cadence=cadence,
                 today=today,
                 amount=amount,
@@ -880,17 +1134,47 @@ def build_perks_dashboard(
                 renewal_day=ren_day,
                 multi_year_interval=interval,
             )
+            cycle_type, cycle_label = _resolve_cycle_metadata(
+                cadence=cadence,
+                today=today,
+                current_win=current_win,
+                multi_year_interval=interval,
+            )
             perk_ytd_redeemed = 0.0
-            for win in ytd_windows:
-                if win.period_key == current_win.period_key:
+            cycle_used_total = 0.0
+            cycle_allowance_total = 0.0
+            cycle_periods_out: list[PerkCyclePeriodOut] = []
+
+            for win, short_lbl, is_future in full_cycle:
+                cycle_allowance_total += win.allowance
+                is_cur = win.period_key == current_win.period_key
+
+                if is_future:
+                    cycle_periods_out.append(
+                        PerkCyclePeriodOut(
+                            period_key=win.period_key,
+                            short_label=short_lbl,
+                            period_label=win.period_label,
+                            allowance=win.allowance,
+                            used_amount=0.0,
+                            status="future",
+                            is_current=False,
+                            is_future=True,
+                        )
+                    )
+                    continue
+
+                if is_cur:
                     win_used = used_amt
+                    ytd_win_used = used_amt
                     # For multi_year perks, only count toward this year's ROI if redeemed this calendar year or marked manually.
                     if cadence == "multi_year" and source == "auto":
                         this_year_prefix = f"{today.year:04d}-"
                         ytd_only = sum(
                             m.credited_value for m in matched_txs if m.date.startswith(this_year_prefix)
                         )
-                        win_used = round(min(win.allowance, ytd_only), 2)
+                        ytd_win_used = round(min(win.allowance, ytd_only), 2)
+                    seg_status = status
                 else:
                     if tracking_mode == "hybrid" and acc_id and keywords:
                         w_auto, _ = _match_transactions_for_window(
@@ -900,9 +1184,37 @@ def build_perks_dashboard(
                         w_auto = 0.0
                     w_ov = overrides_by_key.get((perk_id, win.period_key))
                     win_used, _, _, _, _ = _resolve_window_usage(win, w_auto, w_ov)
-                perk_ytd_redeemed += win_used
+                    ytd_win_used = win_used
+                    if (win.allowance - win_used) <= 0.01:
+                        seg_status = "used"
+                    elif win_used > 0.0:
+                        seg_status = "partial"
+                    else:
+                        seg_status = "missed"
+
+                perk_ytd_redeemed += ytd_win_used
+                cycle_used_total += win_used
+                cycle_periods_out.append(
+                    PerkCyclePeriodOut(
+                        period_key=win.period_key,
+                        short_label=short_lbl,
+                        period_label=win.period_label,
+                        allowance=win.allowance,
+                        used_amount=round(win_used, 2),
+                        status=seg_status,  # type: ignore[arg-type]
+                        is_current=is_cur,
+                        is_future=False,
+                    )
+                )
 
             perk_ytd_redeemed = round(perk_ytd_redeemed, 2)
+            cycle_used_total = round(cycle_used_total, 2)
+            cycle_allowance_total = round(cycle_allowance_total, 2)
+            cycle_pct = (
+                round(min(100.0, (cycle_used_total / cycle_allowance_total) * 100.0), 1)
+                if cycle_allowance_total > 0
+                else 0.0
+            )
             perk_annual_pot = _annualized_perk_value(amount, cadence, dec_bonus, interval)
 
             perk_out = CardPerkOut(
@@ -941,6 +1253,12 @@ def build_perks_dashboard(
                 matched_transactions=matched_txs,
                 ytd_redeemed=perk_ytd_redeemed,
                 annual_potential=perk_annual_pot,
+                cycle_type=cycle_type,
+                cycle_label=cycle_label,
+                cycle_used=cycle_used_total,
+                cycle_total=cycle_allowance_total,
+                cycle_percent=cycle_pct,
+                cycle_periods=cycle_periods_out,
             )
             card_perks_out.append(perk_out)
 
@@ -975,6 +1293,7 @@ def build_perks_dashboard(
                 renewal_month=ren_month,
                 renewal_day=ren_day,
                 card_color=str(prof["card_color"] or "#1C1C1E"),
+                cycle_summary=_build_card_cycle_summary(card_perks_out),
                 active_perk_count=card_active_count,
                 used_perk_count=card_used_count,
                 expiring_soon_count=card_expiring_count,
@@ -1085,6 +1404,7 @@ def create_card_profile(
 
     for idx, p in enumerate(tpl["perks"], start=1):
         perk_id = f"perk_{uuid.uuid4().hex[:10]}"
+        is_active_flag = 1 if p.get("is_active", True) else 0
         conn.execute(
             """
             INSERT INTO card_perks (
@@ -1093,7 +1413,7 @@ def create_card_profile(
                 tracking_mode, match_keywords, match_sign,
                 is_active, sort_order, created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 perk_id,
@@ -1108,6 +1428,7 @@ def create_card_profile(
                 p.get("tracking_mode", "hybrid"),
                 json.dumps([k.strip().lower() for k in p.get("match_keywords", []) if k.strip()]),
                 p.get("match_sign", "credit"),
+                is_active_flag,
                 idx * 10,
                 now_iso,
                 now_iso,

@@ -12,7 +12,6 @@ import { formatCurrency, formatSignedCurrency } from '../api/client';
 import { DonutChart } from '../components/DonutChart';
 import { MerchantAvatar } from '../components/MerchantAvatar';
 import { MonthlyBarChart } from '../components/MonthlyBarChart';
-import { WalletCardTile } from '../components/WalletCardTile';
 import type {
   AccountType,
   CategorySummaryItem,
@@ -28,15 +27,14 @@ interface OverviewPageProps {
   onChangePeriod: (p: PeriodKey) => void;
   onChangeScope: (s: AccountType | 'all') => void;
   onDrillToCategory: (categoryId: string) => void;
-  onDrillToAccount: (accountId: string) => void;
+  onDrillToAccount?: (accountId: string) => void;
   onDrillToIncome: (incomeSource?: string) => void;
   onOpenLinkModal: () => void;
 }
 
 const PERIOD_OPTIONS: { key: PeriodKey; label: string }[] = [
   { key: 'this_month', label: 'This Month' },
-  { key: 'last_month', label: 'Last Month' },
-  { key: 'last_3_months', label: '3 Months' },
+  { key: 'last_3_months', label: 'Last 3 Months' },
   { key: 'ytd', label: 'YTD' },
 ];
 
@@ -48,7 +46,6 @@ export function OverviewPage({
   onChangePeriod,
   onChangeScope,
   onDrillToCategory,
-  onDrillToAccount,
   onDrillToIncome,
   onOpenLinkModal,
 }: OverviewPageProps) {
@@ -618,45 +615,13 @@ export function OverviewPage({
             </div>
           </div>
 
-          {/* Secondary Row: Wallet & Accounts + 6-Month Trend */}
-          <div className="overview-two-col">
-            <div className="card">
-              <div className="card-header">
-                <h2 className="card-title">Wallet & Accounts</h2>
-                <span className="card-meta">{summary.by_account.length} active</span>
-              </div>
-
-              {summary.by_account.length === 0 ? (
-                <p className="card-meta" style={{ padding: '12px 0' }}>
-                  No account activity in this range.
-                </p>
-              ) : (
-                <div className="wallet-cards-grid">
-                  {summary.by_account.map((acc) => (
-                    <WalletCardTile
-                      key={acc.account_id}
-                      name={acc.account_name}
-                      institutionName={acc.institution_name}
-                      mask={acc.account_mask}
-                      accountType={acc.account_type}
-                      amount={acc.total}
-                      amountLabel="Period Spend"
-                      subLabel={`${acc.percentage}%`}
-                      compact
-                      onClick={() => onDrillToAccount(acc.account_id)}
-                    />
-                  ))}
-                </div>
-              )}
+          {/* 6-Month Spending Trend */}
+          <div className="card">
+            <div className="card-header">
+              <h2 className="card-title">6-Month Trend</h2>
+              <span className="card-meta">Monthly total</span>
             </div>
-
-            <div className="card">
-              <div className="card-header">
-                <h2 className="card-title">6-Month Trend</h2>
-                <span className="card-meta">Monthly total</span>
-              </div>
-              <MonthlyBarChart items={summary.monthly_trend} />
-            </div>
+            <MonthlyBarChart items={summary.monthly_trend} />
           </div>
         </div>
       )}

@@ -87,8 +87,8 @@ export function ReviewPage({
       setFlyDir(direction);
       setDrag({ x: 0, y: 0, active: false });
 
-      // Wait briefly for the card animation while calling the API in parallel.
-      const animDelay = direction === 'down' ? 150 : 210;
+      // Wait briefly for the card fly-out animation while calling the API in parallel.
+      const animDelay = direction === 'down' ? 230 : 265;
 
       try {
         const [res] = await Promise.all([
@@ -106,7 +106,7 @@ export function ReviewPage({
         onSwiped(res);
 
         if (direction === 'down' && res.updated_card) {
-          // Immediately bring the same card right back to the top with fresh category options.
+          // Immediately bring the same card right back in from the top with fresh category options.
           const refreshed = res.updated_card;
           setCards((prev) => [
             refreshed,
@@ -115,12 +115,13 @@ export function ReviewPage({
           setTotalUnverified(res.remaining_unverified);
           setReenterTick((t) => t + 1);
         } else {
-          // Refresh queue so same-merchant confirmed cards leave immediately.
+          // Refresh queue so same-merchant confirmed cards leave immediately, and drop new card in from top.
           const fresh = await api.getReviewQueue(maxConfidence, 40);
           setCards(fresh.items);
           setTotalUnverified(fresh.total_unverified);
           setCanRecover(fresh.can_recover);
           setRecoverableCount(fresh.recoverable_count);
+          setReenterTick((t) => t + 1);
         }
       } catch {
         setFlyDir(null);
@@ -149,7 +150,7 @@ export function ReviewPage({
       setRecoverableCount(fresh.recoverable_count);
 
       if (res.recovered_card) {
-        // Pin the recovered card right back to the top of the deck so the user can redo it immediately.
+        // Pin the recovered card right back to the top of the deck and animate it dropping in from top.
         const rest = fresh.items.filter(
           (item) => item.transaction.id !== res.recovered_card!.transaction.id
         );
@@ -157,6 +158,7 @@ export function ReviewPage({
       } else {
         setCards(fresh.items);
       }
+      setReenterTick((t) => t + 1);
     } finally {
       setSubmitting(false);
     }
@@ -204,7 +206,7 @@ export function ReviewPage({
     if (!startRef.current || startRef.current.pointerId !== e.pointerId) return;
     const dx = e.clientX - startRef.current.x;
     const dy = e.clientY - startRef.current.y;
-    setDrag({ x: dx, y: Math.max(-24, dy), active: true });
+    setDrag({ x: dx, y: Math.max(-28, dy * 0.78), active: true });
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -259,22 +261,31 @@ export function ReviewPage({
     );
   }
 
-  // Determine live drag intent for stamp visual feedback.
+  // Smooth continuous drag intent + stamp opacity (0 -> 1 as user drags toward threshold).
   let intent: SwipeDirection | null = flyDir;
+  let stampOpacity = flyDir ? 1 : 0;
   if (!intent && drag.active) {
-    if (drag.x > 36 && Math.abs(drag.x) >= drag.y) intent = 'right';
-    else if (drag.x < -36 && Math.abs(drag.x) >= drag.y && activeCard?.next_plausible_category)
+    if (drag.y > 24 && drag.y > Math.abs(drag.x) * 1.1) {
+      intent = 'down';
+      stampOpacity = Math.min(1, drag.y / DRAG_THRESHOLD_Y);
+    } else if (drag.x > 12 && Math.abs(drag.x) >= drag.y) {
+      intent = 'right';
+      stampOpacity = Math.min(1, drag.x / DRAG_THRESHOLD_X);
+    } else if (drag.x < -12 && Math.abs(drag.x) >= drag.y && activeCard?.next_plausible_category) {
       intent = 'left';
-    else if (drag.y > 42 && drag.y > Math.abs(drag.x)) intent = 'down';
+      stampOpacity = Math.min(1, Math.abs(drag.x) / DRAG_THRESHOLD_X);
+    }
   }
 
   const cardTransform = flyDir
     ? flyDir === 'right'
-      ? 'translate3d(420px, 24px, 0) rotate(14deg)'
+      ? 'translate3d(460px, 28px, 0) rotate(22deg)'
       : flyDir === 'left'
-        ? 'translate3d(-420px, 24px, 0) rotate(-14deg)'
-        : 'translate3d(0, 68px, 0) scale(0.94)'
-    : `translate3d(${drag.x}px, ${drag.y}px, 0) rotate(${drag.x * 0.04}deg)`;
+        ? 'translate3d(-460px, 28px, 0) rotate(-22deg)'
+        : 'translate3d(0, 190px, 0) scale(0.92)'
+    : `translate3d(${drag.x}px, ${drag.y}px, 0) rotate(${drag.x * 0.052}deg)`;
+
+  const isSnapBack = !drag.active && !flyDir;
 
   return (
     <section>
@@ -350,13 +361,18 @@ export function ReviewPage({
       ) : (
         <div className="swipe-stage">
           <div className="swipe-deck">
-            {/* Subtle background peek card */}
+            {/* Incoming next card peeking from the top */}
             {nextCard && (
-              <div className="swipe-card swipe-card-peek" aria-hidden="true">
-                <div className="swipe-card-merchant">{nextCard.transaction.merchant_name}</div>
-                <div className="swipe-card-amount tabular">
+              <div
+                className={`swipe-card swipe-card-peek ${flyDir ? 'promoting' : ''}`}
+                aria-hidden="true"
+              >
+                <span className="swipe-peek-merchant">
+                  Up next: {nextCard.transaction.merchant_name}
+                </span>
+                <span className="swipe-peek-amount tabular">
                   {formatCurrency(nextCard.transaction.amount)}
-                </div>
+                </span>
               </div>
             )}
 
@@ -369,10 +385,12 @@ export function ReviewPage({
               }`}
               style={{
                 transform: cardTransform,
-                opacity: flyDir ? (flyDir === 'down' ? 0.25 : 0) : 1,
+                opacity: flyDir ? 0 : 1,
                 transition: drag.active
                   ? 'none'
-                  : 'transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.16s ease',
+                  : isSnapBack
+                    ? 'transform 0.34s cubic-bezier(0.22, 1.28, 0.36, 1), opacity 0.2s ease'
+                    : 'transform 0.27s cubic-bezier(0.22, 0.85, 0.32, 1), opacity 0.23s ease',
               }}
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
@@ -381,17 +399,19 @@ export function ReviewPage({
             >
               {/* Drag Intent Stamp */}
               {intent === 'right' && (
-                <div className="swipe-stamp stamp-right">
-                  Confirm: {activeCard.current_category.name}
+                <div className="swipe-stamp stamp-right" style={{ opacity: stampOpacity }}>
+                  ✓ Confirm: {activeCard.current_category.name}
                 </div>
               )}
               {intent === 'left' && activeCard.next_plausible_category && (
-                <div className="swipe-stamp stamp-left">
-                  Switch: {activeCard.next_plausible_category.name}
+                <div className="swipe-stamp stamp-left" style={{ opacity: stampOpacity }}>
+                  ← Switch: {activeCard.next_plausible_category.name}
                 </div>
               )}
               {intent === 'down' && (
-                <div className="swipe-stamp stamp-down">Neither — Next Options</div>
+                <div className="swipe-stamp stamp-down" style={{ opacity: stampOpacity }}>
+                  ↓ Neither — Next Options
+                </div>
               )}
 
               {/* Card Top Meta: Reliability Score & Date */}

@@ -436,6 +436,20 @@ export interface PerkMatchedTransaction {
   is_paired_offset: boolean;
 }
 
+export type PerkCycleType = 'calendar' | 'anniversary' | 'multi_year';
+export type PerkPeriodSegmentStatus = 'used' | 'partial' | 'available' | 'missed' | 'future';
+
+export interface PerkCyclePeriod {
+  period_key: string;
+  short_label: string;
+  period_label: string;
+  allowance: number;
+  used_amount: number;
+  status: PerkPeriodSegmentStatus;
+  is_current: boolean;
+  is_future: boolean;
+}
+
 export interface CardPerk {
   id: string;
   profile_id: string;
@@ -472,6 +486,12 @@ export interface CardPerk {
   matched_transactions: PerkMatchedTransaction[];
   ytd_redeemed: number;
   annual_potential: number;
+  cycle_type: PerkCycleType;
+  cycle_label: string;
+  cycle_used: number;
+  cycle_total: number;
+  cycle_percent: number;
+  cycle_periods: PerkCyclePeriod[];
 }
 
 export interface CardPerkProfile {
@@ -487,6 +507,7 @@ export interface CardPerkProfile {
   renewal_month: number;
   renewal_day: number;
   card_color: string;
+  cycle_summary: string;
   active_perk_count: number;
   used_perk_count: number;
   expiring_soon_count: number;

@@ -2811,3 +2811,70 @@ def test_credit_card_perks_hybrid_tracking_and_roi(client: TestClient):
     assert all(p["id"] != custom_p["id"] for c in del_p.json()["cards"] for p in c["perks"])
 
 
+def test_csr_preset_and_whole_cycle_perks_breakdown(client: TestClient):
+    """Verify Chase Sapphire Reserve ($795) preset, Bilt Obsidian 2027 transition perk,
+    whole-cycle period breakdowns (calendar vs billable year), and past-period logging."""
+    tpls = client.get("/api/perks/templates").json()
+    tpl_ids = [t["template_id"] for t in tpls]
+    assert tpl_ids[:3] == ["amex_platinum", "chase_sapphire_reserve", "bilt_obsidian"]
+
+    # Enroll CSR (renewal June 1) and Bilt Obsidian (renewal Sep 1)
+    r_csr = client.post(
+        "/api/perks/cards?as_of=2026-08-15",
+        json={"template_id": "chase_sapphire_reserve", "renewal_month": 6, "renewal_day": 1},
+    )
+    assert r_csr.status_code == 201
+    r_bilt = client.post(
+        "/api/perks/cards?as_of=2026-08-15",
+        json={"template_id": "bilt_obsidian", "renewal_month": 9, "renewal_day": 1},
+    )
+    assert r_bilt.status_code == 201
+    dash = r_bilt.json()
+
+    cards = {c["template_id"]: c for c in dash["cards"]}
+    csr = cards["chase_sapphire_reserve"]
+    bilt = cards["bilt_obsidian"]
+
+    assert csr["annual_fee"] == 795.0
+    assert csr["cycle_summary"] == "Mixed: Billable + Calendar Yr"
+
+    csr_perks = {p["name"]: p for p in csr["perks"]}
+    travel = csr_perks["Annual Travel Credit"]
+    assert travel["cycle_type"] == "anniversary"
+    assert travel["cycle_total"] == 300.0
+    assert len(travel["cycle_periods"]) == 1
+    assert travel["cycle_periods"][0]["period_key"] == "anniv:2026-06-01"
+
+    dining = csr_perks["Exclusive Tables Dining Credit"]
+    assert dining["cycle_type"] == "calendar"
+    assert dining["cycle_total"] == 300.0
+    assert [seg["short_label"] for seg in dining["cycle_periods"]] == ["H1", "H2"]
+    assert dining["cycle_periods"][0]["status"] == "missed"
+    assert dining["cycle_periods"][1]["is_current"] is True
+
+    dd = csr_perks["DoorDash Monthly Promos"]
+    assert len(dd["cycle_periods"]) == 12
+    assert dd["cycle_periods"][7]["is_current"] is True  # August
+    assert dd["cycle_periods"][8]["is_future"] is True   # September
+
+    # Log usage for past H1 period via period_key -> updates whole-cycle total without touching H2
+    log_h1 = client.put(
+        f"/api/perks/items/{dining['id']}/usage?as_of=2026-08-15",
+        json={"period_key": "2026-H1", "is_marked_used": True, "note": "Used in May"},
+    )
+    assert log_h1.status_code == 200
+    csr_after = next(c for c in log_h1.json()["cards"] if c["template_id"] == "chase_sapphire_reserve")
+    dining_after = next(p for p in csr_after["perks"] if p["id"] == dining["id"])
+    assert dining_after["cycle_used"] == 150.0
+    assert dining_after["cycle_percent"] == 50.0
+    assert dining_after["used_amount"] == 0.0  # H2 current window still open
+    assert dining_after["cycle_periods"][0]["status"] == "used"
+
+    # Bilt Obsidian ships 2027 Anniversary Bilt Cash disabled by default so potential isn't double-counted
+    bilt_perks = {p["name"]: p for p in bilt["perks"]}
+    assert bilt_perks["Bilt Travel Hotel Credit"]["is_active"] is True
+    assert bilt_perks["Annual Bilt Cash Credit (2027+)"]["is_active"] is False
+    assert bilt["cycle_summary"] == "Calendar Year (Jan–Dec)"
+
+
+

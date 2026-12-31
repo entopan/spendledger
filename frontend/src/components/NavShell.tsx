@@ -1,10 +1,13 @@
 import {
   Building2,
+  Check,
+  ChevronRight,
   Gift,
   Layers,
   LayoutGrid,
   LogOut,
   Moon,
+  MoreHorizontal,
   Plus,
   ReceiptText,
   RefreshCw,
@@ -12,8 +15,9 @@ import {
   Sun,
   Tag,
   Users,
+  X,
 } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import type { ResolvedTheme } from '../hooks/useTheme';
 import type { AppConfigStatus, AuthUser } from '../types/finance';
 import { BrandLogo } from './BrandLogo';
@@ -57,14 +61,31 @@ const DESKTOP_NAV_ITEMS: { id: Exclude<NavTab, 'users'>; label: string; icon: ty
   { id: 'categories', label: 'Categories', icon: Tag },
 ];
 
-const MOBILE_NAV_ITEMS: { id: Exclude<NavTab, 'users' | 'categories'>; label: string; icon: typeof LayoutGrid }[] = [
+const MOBILE_PRIMARY_ITEMS: { id: 'overview' | 'perks' | 'review'; label: string; icon: typeof LayoutGrid }[] = [
   { id: 'overview', label: 'Overview', icon: LayoutGrid },
-  { id: 'review', label: 'Swipe', icon: Layers },
-  { id: 'expenses', label: 'Expenses', icon: ReceiptText },
-  { id: 'recurring', label: 'Recurring', icon: Repeat },
   { id: 'perks', label: 'Perks', icon: Gift },
-  { id: 'accounts', label: 'Accounts', icon: Building2 },
+  { id: 'review', label: 'Swipe', icon: Layers },
 ];
+
+const MOBILE_OVERFLOW_ITEMS: {
+  id: 'expenses' | 'recurring' | 'accounts' | 'categories';
+  label: string;
+  hint: string;
+  icon: typeof LayoutGrid;
+}[] = [
+  { id: 'expenses', label: 'Expenses', hint: 'Expenses, income & search', icon: ReceiptText },
+  { id: 'recurring', label: 'Recurring', hint: 'Subscriptions & price alerts', icon: Repeat },
+  { id: 'accounts', label: 'Accounts', hint: 'Linked institutions & sync', icon: Building2 },
+  { id: 'categories', label: 'Categories', hint: 'Categories & merchant rules', icon: Tag },
+];
+
+const OVERFLOW_LABEL_BY_TAB: Partial<Record<NavTab, string>> = {
+  expenses: 'Expenses',
+  recurring: 'Recurring',
+  accounts: 'Accounts',
+  categories: 'Categories',
+  users: 'Users',
+};
 
 export function NavShell({
   activeTab,
@@ -84,6 +105,8 @@ export function NavShell({
   onSignOut,
   children,
 }: NavShellProps) {
+  const [moreOpen, setMoreOpen] = useState(false);
+
   const modeLabel = configStatus?.plaid_configured
     ? configStatus.plaid_env === 'production'
       ? 'Plaid Live'
@@ -92,6 +115,21 @@ export function NavShell({
 
   const nextThemeLabel = theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode';
   const isAdmin = currentUser?.role === 'admin';
+  const isOverflowTabActive = activeTab in OVERFLOW_LABEL_BY_TAB;
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMoreOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [moreOpen]);
+
+  const handleSelectTab = (tab: NavTab) => {
+    setMoreOpen(false);
+    onChangeTab(tab);
+  };
 
   return (
     <div className="app-shell">
@@ -125,7 +163,7 @@ export function NavShell({
                 id={`nav-desktop-${id}`}
                 type="button"
                 className={`sidebar-btn ${activeTab === id ? 'active' : ''}`}
-                onClick={() => onChangeTab(id)}
+                onClick={() => handleSelectTab(id)}
               >
                 <Icon size={18} strokeWidth={2} />
                 <span style={{ flex: 1 }}>{label}</span>
@@ -158,7 +196,7 @@ export function NavShell({
                 id="nav-desktop-users"
                 type="button"
                 className={`sidebar-btn ${activeTab === 'users' ? 'active' : ''}`}
-                onClick={() => onChangeTab('users')}
+                onClick={() => handleSelectTab('users')}
               >
                 <Users size={18} strokeWidth={2} />
                 <span style={{ flex: 1 }}>Users</span>
@@ -266,30 +304,102 @@ export function NavShell({
       {/* Main Content */}
       <main className="main-content">{children}</main>
 
-      {/* Mobile Bottom Tab Bar (6 clean tabs; Categories accessible via Accounts) */}
+      {/* Mobile "..." Overflow Sheet */}
+      {moreOpen && (
+        <>
+          <div
+            className="mobile-more-backdrop"
+            aria-hidden="true"
+            onClick={() => setMoreOpen(false)}
+          />
+          <div
+            id="mobile-more-sheet"
+            className="mobile-more-sheet"
+            role="dialog"
+            aria-label="More views"
+          >
+            <div className="mobile-more-header">
+              <span className="mobile-more-title">More Views</span>
+              <button
+                type="button"
+                className="mobile-more-close"
+                aria-label="Close menu"
+                onClick={() => setMoreOpen(false)}
+              >
+                <X size={15} />
+              </button>
+            </div>
+            <div className="mobile-more-list">
+              {MOBILE_OVERFLOW_ITEMS.map(({ id, label, hint, icon: Icon }) => {
+                const isSelected = activeTab === id;
+                return (
+                  <button
+                    key={id}
+                    id={`nav-mobile-${id}`}
+                    type="button"
+                    className={`mobile-more-item ${isSelected ? 'active' : ''}`}
+                    onClick={() => handleSelectTab(id)}
+                  >
+                    <span className={`mobile-more-icon ${isSelected ? 'active' : ''}`}>
+                      <Icon size={17} strokeWidth={2} />
+                    </span>
+                    <span className="mobile-more-text">
+                      <span className="mobile-more-label">{label}</span>
+                      <span className="mobile-more-hint">{hint}</span>
+                    </span>
+                    {id === 'recurring' && priceIncreaseCount > 0 && (
+                      <span className="nav-badge nav-badge-alert tabular">
+                        {priceIncreaseCount} alert{priceIncreaseCount === 1 ? '' : 's'}
+                      </span>
+                    )}
+                    <span className="mobile-more-chevron" aria-hidden="true">
+                      {isSelected ? <Check size={16} /> : <ChevronRight size={16} />}
+                    </span>
+                  </button>
+                );
+              })}
+
+              {authEnabled && isAdmin && (
+                <button
+                  id="nav-mobile-users"
+                  type="button"
+                  className={`mobile-more-item ${activeTab === 'users' ? 'active' : ''}`}
+                  onClick={() => handleSelectTab('users')}
+                >
+                  <span className={`mobile-more-icon ${activeTab === 'users' ? 'active' : ''}`}>
+                    <Users size={17} strokeWidth={2} />
+                  </span>
+                  <span className="mobile-more-text">
+                    <span className="mobile-more-label">Users</span>
+                    <span className="mobile-more-hint">Manage workspace access</span>
+                  </span>
+                  <span className="mobile-more-chevron" aria-hidden="true">
+                    {activeTab === 'users' ? <Check size={16} /> : <ChevronRight size={16} />}
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* Mobile Bottom Tab Bar: 3 Primary Tabs (Overview, Perks, Swipe) + "..." Overflow */}
       <nav className="bottom-nav" aria-label="Mobile Navigation">
-        {MOBILE_NAV_ITEMS.map(({ id, label, icon: Icon }) => {
-          const isSelected =
-            activeTab === id ||
-            (id === 'accounts' && (activeTab === 'categories' || activeTab === 'users'));
+        {MOBILE_PRIMARY_ITEMS.map(({ id, label, icon: Icon }) => {
+          const isSelected = activeTab === id && !moreOpen;
           return (
             <button
               key={id}
               id={`nav-mobile-${id}`}
               type="button"
               className={`bottom-nav-btn ${isSelected ? 'active' : ''}`}
-              onClick={() => onChangeTab(id)}
+              onClick={() => handleSelectTab(id)}
             >
               <span className="bottom-nav-icon-wrap">
-                <Icon size={18} strokeWidth={isSelected ? 2.2 : 1.85} />
+                <Icon size={19} strokeWidth={isSelected ? 2.25 : 1.85} />
                 {id === 'review' && unverifiedCount > 0 && (
                   <span className="bottom-nav-badge tabular" aria-hidden="true">
                     {unverifiedCount > 99 ? '99+' : unverifiedCount}
-                  </span>
-                )}
-                {id === 'recurring' && priceIncreaseCount > 0 && (
-                  <span className="bottom-nav-badge bottom-nav-badge-alert tabular" aria-hidden="true">
-                    {priceIncreaseCount > 9 ? '9+' : priceIncreaseCount}
                   </span>
                 )}
                 {id === 'perks' && expiringPerksCount > 0 && (
@@ -302,6 +412,29 @@ export function NavShell({
             </button>
           );
         })}
+
+        <button
+          id="nav-mobile-more"
+          type="button"
+          className={`bottom-nav-btn ${moreOpen || isOverflowTabActive ? 'active' : ''}`}
+          aria-expanded={moreOpen}
+          aria-controls="mobile-more-sheet"
+          aria-label="More navigation tabs"
+          onClick={() => setMoreOpen((prev) => !prev)}
+        >
+          <span className="bottom-nav-icon-wrap">
+            <MoreHorizontal size={19} strokeWidth={moreOpen || isOverflowTabActive ? 2.4 : 2} />
+            {priceIncreaseCount > 0 && (
+              <span
+                className="bottom-nav-dot-alert"
+                aria-label={`${priceIncreaseCount} price increase alerts`}
+              />
+            )}
+          </span>
+          <span className="bottom-nav-label">
+            {isOverflowTabActive ? OVERFLOW_LABEL_BY_TAB[activeTab] : 'More'}
+          </span>
+        </button>
       </nav>
     </div>
   );
