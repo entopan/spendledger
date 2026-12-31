@@ -4,6 +4,11 @@ import sqlite3
 from datetime import datetime, timezone
 
 from app.models import CategoryBadge
+from app.services.income import (
+    INCOME_SOURCE_COLORS,
+    get_income_source_label,
+    set_manual_income_label,
+)
 
 MAX_SWIPE_HISTORY = 50
 
@@ -185,13 +190,19 @@ def get_swipe_history_count(conn: sqlite3.Connection, user_id: str) -> int:
 
 
 def _snapshot_tx(row: sqlite3.Row) -> dict[str, object]:
-    return {
+    keys = set(row.keys())
+    snap: dict[str, object] = {
         "id": str(row["id"]),
         "category_id": str(row["category_id"]),
         "category_confidence": int(row["category_confidence"]),
         "rejected_category_ids": str(row["rejected_category_ids"] or "[]"),
         "last_reviewed_at": row["last_reviewed_at"],
     }
+    if "is_income" in keys:
+        snap["is_income"] = int(row["is_income"])
+        snap["income_source"] = str(row["income_source"] or "")
+        snap["income_locked"] = int(row["income_locked"])
+    return snap
 
 
 def _record_swipe_history(
@@ -442,6 +453,42 @@ def apply_swipe_decision(
             [tx_id],
         )
 
+    if direction == "income":
+        # Mark this single transaction as Income (auto-inferring income_source) and lock it.
+        snapshots = [_snapshot_tx(tx)]
+        set_manual_income_label(conn, user_id, tx_id, is_income=True)
+        conn.execute(
+            "UPDATE transactions SET last_reviewed_at = ? WHERE id = ? AND user_id = ?",
+            (now_iso, tx_id, user_id),
+        )
+        _record_swipe_history(
+            conn=conn,
+            user_id=user_id,
+            tx_id=tx_id,
+            direction="income",
+            merchant_key="",
+            snapshots=snapshots,
+            previous_rule_category_id=None,
+            now_iso=now_iso,
+        )
+        updated_row = conn.execute(
+            "SELECT * FROM transactions WHERE id = ? AND user_id = ?", (tx_id, user_id)
+        ).fetchone()
+        resolved_source = str(updated_row["income_source"] or "other_income")
+        income_badge = CategoryBadge(
+            id=f"income:{resolved_source}",
+            name=get_income_source_label(resolved_source) or "Income",
+            color=INCOME_SOURCE_COLORS.get(resolved_source, "#34C759"),
+        )
+        return (
+            updated_row,
+            income_badge,
+            rejected,
+            False,
+            1,
+            [tx_id],
+        )
+
     raise ValueError(f"Unsupported swipe direction: {direction}")
 
 
@@ -476,22 +523,44 @@ def recover_last_swipe(conn: sqlite3.Connection, user_id: str) -> tuple[str, str
         cat_id = str(snap["category_id"])
         if cat_id not in valid_cat_ids:
             cat_id = fallback_cat_id
-        cur = conn.execute(
-            """
-            UPDATE transactions
-            SET category_id = ?, category_confidence = ?,
-                rejected_category_ids = ?, last_reviewed_at = ?
-            WHERE id = ? AND user_id = ?
-            """,
-            (
-                cat_id,
-                int(snap["category_confidence"]),
-                str(snap.get("rejected_category_ids") or "[]"),
-                snap.get("last_reviewed_at"),
-                snap_tx_id,
-                user_id,
-            ),
-        )
+        if "is_income" in snap:
+            cur = conn.execute(
+                """
+                UPDATE transactions
+                SET category_id = ?, category_confidence = ?,
+                    rejected_category_ids = ?, last_reviewed_at = ?,
+                    is_income = ?, income_source = ?, income_locked = ?
+                WHERE id = ? AND user_id = ?
+                """,
+                (
+                    cat_id,
+                    int(snap["category_confidence"]),
+                    str(snap.get("rejected_category_ids") or "[]"),
+                    snap.get("last_reviewed_at"),
+                    int(snap["is_income"]),
+                    str(snap.get("income_source") or ""),
+                    int(snap.get("income_locked") or 0),
+                    snap_tx_id,
+                    user_id,
+                ),
+            )
+        else:
+            cur = conn.execute(
+                """
+                UPDATE transactions
+                SET category_id = ?, category_confidence = ?,
+                    rejected_category_ids = ?, last_reviewed_at = ?
+                WHERE id = ? AND user_id = ?
+                """,
+                (
+                    cat_id,
+                    int(snap["category_confidence"]),
+                    str(snap.get("rejected_category_ids") or "[]"),
+                    snap.get("last_reviewed_at"),
+                    snap_tx_id,
+                    user_id,
+                ),
+            )
         if cur.rowcount > 0:
             restored_count += 1
 

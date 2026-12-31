@@ -383,7 +383,11 @@ export default function App() {
             ? ' (this expense only)'
             : '';
 
-      if (res.direction === 'right') {
+      if (res.direction === 'income') {
+        showToast(
+          `Marked "${res.transaction.merchant_name}" as Income (${res.assigned_category.name})`
+        );
+      } else if (res.direction === 'right') {
         showToast(`Confirmed "${res.assigned_category.name}"${bulkSuffix} (100% reliable)`);
       } else if (res.direction === 'left') {
         showToast(`Updated${bulkSuffix} to "${res.assigned_category.name}" (100% reliable)`);
@@ -416,6 +420,8 @@ export default function App() {
       const merchant = res.recovered_card?.transaction.merchant_name ?? 'last swipe';
       if (!res.matches_active_filter) {
         showToast(`Recovered "${merchant}" (outside current Swipe filter)`);
+      } else if (res.previous_direction === 'income') {
+        showToast(`Undid Income mark on "${merchant}" — ready to re-swipe`);
       } else if (res.restored_count > 1) {
         showToast(`Recovered all ${res.restored_count} "${merchant}" expenses — ready to re-swipe`);
       } else {

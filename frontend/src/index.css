@@ -2109,6 +2109,13 @@ button:focus-visible {
   color: var(--warn-ink);
 }
 
+.stamp-income {
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--conf-high-bg);
+  color: var(--conf-high-ink);
+}
+
 .swipe-card-top {
   display: flex;
   align-items: center;
@@ -2408,6 +2415,22 @@ button:focus-visible {
 .swipe-recover-btn:disabled {
   opacity: 0.42;
   cursor: not-allowed;
+}
+
+.swipe-income-btn {
+  color: var(--conf-high-ink);
+  border-color: rgba(52, 199, 89, 0.34);
+}
+
+.swipe-income-btn:hover:not(:disabled) {
+  background: var(--conf-high-bg);
+  color: var(--conf-high-ink);
+  border-color: var(--checking-color);
+}
+
+.swipe-income-btn.is-suggested {
+  background: var(--conf-high-bg);
+  border-color: var(--checking-color);
 }
 
 .same-merchant-banner {
@@ -2897,13 +2920,14 @@ button:focus-visible {
 
   .swipe-recover-row {
     margin-top: 8px;
-    gap: 8px;
+    gap: 6px;
   }
 
   .swipe-recover-btn {
     min-height: 38px;
-    padding: 8px 14px;
-    font-size: 12.5px;
+    padding: 8px 11px;
+    gap: 5px;
+    font-size: 12px;
   }
 
   .swipe-hint-desktop {

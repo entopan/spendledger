@@ -15,6 +15,7 @@ import {
   SkipForward,
   SlidersHorizontal,
   StickyNote,
+  TrendingUp,
 } from 'lucide-react';
 import { api, formatCurrency } from '../api/client';
 import type {
@@ -234,7 +235,8 @@ export function ReviewPage({
       if (direction === 'left' && !activeCard.next_plausible_category) return;
 
       const cardId = activeCard.transaction.id;
-      const shouldBulk = direction === 'down' ? false : applySameMerchant;
+      const shouldBulk =
+        direction === 'right' || direction === 'left' ? applySameMerchant : false;
 
       setSubmitting(true);
       setFlyDir(direction);
@@ -461,6 +463,11 @@ export function ReviewPage({
         void handleSkip();
         return;
       }
+      if (keyLower === 'i' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        void commitSwipe('income');
+        return;
+      }
       if (e.key === 'ArrowRight') {
         e.preventDefault();
         void commitSwipe('right');
@@ -652,9 +659,11 @@ export function ReviewPage({
       ? 'translate3d(460px, 28px, 0) rotate(22deg)'
       : flyDir === 'left'
         ? 'translate3d(-460px, 28px, 0) rotate(-22deg)'
-        : flyDir === 'skip'
-          ? 'translate3d(0, -110px, 0) scale(0.95)'
-          : 'translate3d(0, 190px, 0) scale(0.92)'
+        : flyDir === 'income'
+          ? 'translate3d(0, -150px, 0) scale(0.95)'
+          : flyDir === 'skip'
+            ? 'translate3d(0, -110px, 0) scale(0.95)'
+            : 'translate3d(0, 190px, 0) scale(0.92)'
     : `translate3d(${drag.x}px, ${drag.y}px, 0) rotate(${drag.x * 0.052}deg)`;
 
   const isSnapBack = !drag.active && !flyDir;
@@ -994,6 +1003,11 @@ export function ReviewPage({
                   ↓ Neither — Next Options
                 </div>
               )}
+              {intent === 'income' && (
+                <div className="swipe-stamp stamp-income" style={{ opacity: stampOpacity }}>
+                  +$ Mark as Income
+                </div>
+              )}
 
               {/* Card Top Meta: Reliability Score, Status Pills & Date */}
               <div className="swipe-card-top">
@@ -1188,7 +1202,7 @@ export function ReviewPage({
             </button>
           </div>
 
-          {/* Secondary Actions: Recover (Undo) & Skip for Now */}
+          {/* Secondary Actions: Recover (Undo), Mark as Income & Skip for Now */}
           <div className="swipe-recover-row">
             <button
               id="swipe-btn-recover"
@@ -1199,8 +1213,21 @@ export function ReviewPage({
             >
               <RotateCcw size={15} />
               <span>
-                Recover{recoverableCount > 1 ? ` (${recoverableCount})` : ' Last'}
+                Recover{recoverableCount > 1 ? ` (${recoverableCount})` : ''}
               </span>
+            </button>
+
+            <button
+              id="swipe-btn-income"
+              type="button"
+              className={`swipe-recover-btn swipe-income-btn ${
+                activeCard.transaction.amount < 0 ? 'is-suggested' : ''
+              }`}
+              disabled={submitting}
+              onClick={() => void commitSwipe('income')}
+            >
+              <TrendingUp size={15} />
+              <span>Mark as Income</span>
             </button>
 
             <button
@@ -1210,14 +1237,15 @@ export function ReviewPage({
               disabled={submitting}
               onClick={() => void handleSkip()}
             >
-              <span>Skip for now</span>
+              <span>Skip</span>
               <SkipForward size={15} />
             </button>
           </div>
 
           <p className="swipe-hint swipe-hint-desktop">
             Drag card or use keys: <strong>←</strong> next plausible • <strong>↓</strong> neither •{' '}
-            <strong>→</strong> confirm • <strong>S</strong> skip • <strong>Z</strong> recover
+            <strong>→</strong> confirm • <strong>I</strong> income • <strong>S</strong> skip •{' '}
+            <strong>Z</strong> recover
           </p>
           <p className="swipe-hint swipe-hint-mobile">
             Swipe card left, right, or down — or tap below

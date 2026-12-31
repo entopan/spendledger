@@ -3129,3 +3129,69 @@ def test_swipe_opt_out_same_merchant_multi_purpose_defaults_history_ranking_and_
         json={"direction": "right"},
     )
     assert blocked_res.status_code == 400
+
+
+def test_swipe_mark_as_income_and_recover(client: TestClient):
+    link_res = client.post(
+        "/api/accounts/link",
+        json={
+            "provider_institution_id": "mock_atlas_bank",
+            "selected_account_ids": ["mock_acc_atlas_checking", "mock_acc_atlas_card"],
+        },
+    )
+    assert link_res.status_code == 201
+
+    queue = client.get("/api/transactions/review-queue?limit=100").json()
+    # Pick a merchant with >= 2 unverified items so we also verify siblings are untouched.
+    target_card = next(c for c in queue["items"] if c["same_merchant_count"] >= 2)
+    tx_id = target_card["transaction"]["id"]
+    orig_conf = target_card["transaction"]["category_confidence"]
+    merchant = target_card["transaction"]["merchant_name"]
+    total_before = queue["total_unverified"]
+
+    # Mark as Income via swipe
+    res = client.post(
+        f"/api/transactions/{tx_id}/swipe",
+        json={"direction": "income", "apply_to_same_merchant": True},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["direction"] == "income"
+    assert body["transaction"]["is_income"] is True
+    assert body["transaction"]["income_locked"] is True
+    assert body["transaction"]["income_source"] != ""
+    assert body["assigned_category"]["id"].startswith("income:")
+    assert body["confidence"] == 100
+    assert body["merchant_updated_count"] == 1
+    assert body["affected_tx_ids"] == [tx_id]
+    assert body["applied_to_same_merchant"] is False
+    assert body["remaining_unverified"] == total_before - 1
+    assert body["badge_unverified"] == total_before - 1
+    assert body["can_recover"] is True
+
+    # Excluded from review-queue and siblings remain unverified non-income expenses
+    after_q = client.get("/api/transactions/review-queue?limit=100").json()
+    assert all(c["transaction"]["id"] != tx_id for c in after_q["items"])
+    same_merchant_after = [
+        t
+        for t in client.get("/api/transactions?tx_type=all&limit=500").json()["items"]
+        if t["merchant_name"].strip().lower() == merchant.strip().lower()
+    ]
+    income_siblings = [t for t in same_merchant_after if t["is_income"]]
+    assert [t["id"] for t in income_siblings] == [tx_id]
+
+    # Recover undoes is_income, income_source, income_locked, and original confidence cleanly
+    rec = client.post("/api/transactions/swipe/recover")
+    assert rec.status_code == 200
+    rec_body = rec.json()
+    assert rec_body["previous_direction"] == "income"
+    assert rec_body["restored_count"] == 1
+    assert rec_body["matches_active_filter"] is True
+    assert rec_body["remaining_unverified"] == total_before
+    assert rec_body["badge_unverified"] == total_before
+    restored_tx = rec_body["recovered_card"]["transaction"]
+    assert restored_tx["id"] == tx_id
+    assert restored_tx["is_income"] is False
+    assert restored_tx["income_source"] == ""
+    assert restored_tx["income_locked"] is False
+    assert restored_tx["category_confidence"] == orig_conf
