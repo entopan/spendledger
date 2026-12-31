@@ -713,7 +713,9 @@ def swipe_transaction(
         badge_unverified=badge_unverified,
         merchant_updated_count=merchant_updated_count,
         affected_tx_ids=affected_tx_ids,
-        applied_to_same_merchant=payload.apply_to_same_merchant,
+        applied_to_same_merchant=(
+            payload.apply_to_same_merchant if payload.direction in ("right", "left") else False
+        ),
         can_recover=recoverable_count > 0,
         recoverable_count=recoverable_count,
         updated_card=updated_card,

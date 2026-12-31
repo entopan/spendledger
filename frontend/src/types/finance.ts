@@ -1,6 +1,6 @@
 export type AccountType = 'credit' | 'depository';
 export type PeriodKey = 'this_month' | 'last_month' | 'last_3_months' | 'ytd' | 'all';
-export type SwipeDirection = 'right' | 'left' | 'down';
+export type SwipeDirection = 'right' | 'left' | 'down' | 'income';
 export type TransactionViewType = 'expenses' | 'income' | 'all';
 export type TransactionSortBy = 'date' | 'amount';
 export type TransactionSortDir = 'desc' | 'asc';

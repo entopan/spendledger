@@ -315,8 +315,11 @@ class ReviewQueueResponse(BaseModel):
     recoverable_count: int = 0
 
 
+SwipeDirection = Literal["right", "left", "down", "income"]
+
+
 class SwipeRequest(BaseModel):
-    direction: Literal["right", "left", "down"]
+    direction: SwipeDirection
     presented_alternative_id: str | None = None
     apply_to_same_merchant: bool = True
     max_confidence: int = Field(default=99, ge=0, le=99)
@@ -329,7 +332,7 @@ class SwipeRequest(BaseModel):
 
 class SwipeResponse(BaseModel):
     transaction: TransactionOut
-    direction: Literal["right", "left", "down"]
+    direction: SwipeDirection
     assigned_category: CategoryBadge
     confidence: int
     rejected_category_ids: list[str]
@@ -348,7 +351,7 @@ class RecoverSwipeResponse(BaseModel):
     recovered_card: ReviewCardOut | None = None
     matches_active_filter: bool = True
     restored_count: int
-    previous_direction: Literal["right", "left", "down"]
+    previous_direction: SwipeDirection
     remaining_unverified: int
     badge_unverified: int = 0
     can_recover: bool
