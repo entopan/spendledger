@@ -230,7 +230,23 @@ CREATE TABLE IF NOT EXISTS user_preferences (
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS user_sessions (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    device_id TEXT NOT NULL DEFAULT '',
+    device_label TEXT NOT NULL DEFAULT '',
+    binding_hash TEXT NOT NULL DEFAULT '',
+    session_version INTEGER NOT NULL DEFAULT 1,
+    ip_address TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    revoked_at TEXT,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
 CREATE INDEX IF NOT EXISTS idx_otp_email_created ON email_passcodes(email, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id, revoked_at, last_seen_at DESC);
 CREATE INDEX IF NOT EXISTS idx_inst_user ON institutions(user_id);
 CREATE INDEX IF NOT EXISTS idx_pending_user ON pending_link_sessions(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_acc_user ON accounts(user_id);

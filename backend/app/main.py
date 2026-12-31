@@ -13,8 +13,8 @@ from app.security import (
     SESSION_COOKIE_NAME,
     clear_session_cookie,
     get_current_user,
+    get_effective_idle_timeout_seconds,
     is_background_request,
-    is_token_idle_expired,
     refresh_session_token,
     set_session_cookie,
 )
@@ -65,10 +65,11 @@ async def add_security_headers(request: Request, call_next):
     if settings.auth_enabled and request.url.path.startswith("/api/"):
         cookie_token = request.cookies.get(SESSION_COOKIE_NAME)
         if cookie_token:
-            if response.status_code == 401 and is_token_idle_expired(cookie_token):
+            if response.status_code == 401 and request.url.path not in _NO_SLIDE_AUTH_PATHS:
                 clear_session_cookie(response, request)
             elif (
-                response.status_code < 400
+                get_effective_idle_timeout_seconds() > 0
+                and response.status_code < 400
                 and getattr(request.state, "authenticated_session_valid", False)
                 and not is_background_request(request)
                 and request.url.path not in _NO_SLIDE_AUTH_PATHS

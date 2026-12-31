@@ -43,6 +43,8 @@ export interface AuthStatus {
   user: AuthUser | null;
   console_otp_active?: boolean;
   idle_timeout_seconds?: number;
+  device_bound?: boolean;
+  session_proof?: string;
 }
 
 export interface OtpRequestResponse {

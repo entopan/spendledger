@@ -40,12 +40,14 @@ class AuthStatusResponse(BaseModel):
     username: str = ""
     user: UserSummaryOut | None = None
     console_otp_active: bool = False
-    idle_timeout_seconds: int = 600
+    idle_timeout_seconds: int = 0
+    device_bound: bool = True
+    session_proof: str = ""
 
 
 class AuthTouchResponse(BaseModel):
     ok: bool = True
-    idle_timeout_seconds: int = 600
+    idle_timeout_seconds: int = 0
 
 
 class AdminUserOut(BaseModel):

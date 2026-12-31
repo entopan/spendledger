@@ -34,6 +34,12 @@ import type {
   TransactionViewType,
   TransferCandidate,
 } from '../types/finance';
+import {
+  clearSessionProof,
+  getOrCreateDeviceId,
+  getSessionProof,
+  setSessionProof,
+} from '../utils/deviceSession';
 
 export const UNAUTHORIZED_EVENT = 'spendledger:unauthorized';
 export const API_ACTIVITY_EVENT = 'spendledger:api-activity';
@@ -46,8 +52,13 @@ async function request<T>(url: string, init?: ApiRequestInit): Promise<T> {
   const { background, headers: initHeaders, ...restInit } = init ?? {};
   const mergedHeaders: Record<string, string> = {
     'Content-Type': 'application/json',
+    'X-SpendLedger-Device-Id': getOrCreateDeviceId(),
     ...((initHeaders as Record<string, string> | undefined) ?? {}),
   };
+  const sessionProof = getSessionProof();
+  if (sessionProof) {
+    mergedHeaders['X-SpendLedger-Session-Proof'] = sessionProof;
+  }
   if (background) {
     mergedHeaders['X-SpendLedger-Background'] = '1';
   }
@@ -67,6 +78,7 @@ async function request<T>(url: string, init?: ApiRequestInit): Promise<T> {
       // keep default message
     }
     if (res.status === 401 && (!url.startsWith('/api/auth/') || url === '/api/auth/touch')) {
+      clearSessionProof();
       window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT, { detail }));
     }
     throw new Error(detail);
@@ -87,6 +99,16 @@ async function request<T>(url: string, init?: ApiRequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+async function captureAuthSession(promise: Promise<AuthStatus>): Promise<AuthStatus> {
+  const status = await promise;
+  if (status.authenticated && status.session_proof) {
+    setSessionProof(status.session_proof);
+  } else if (!status.authenticated) {
+    clearSessionProof();
+  }
+  return status;
+}
+
 export const api = {
   getAuthStatus: () => request<AuthStatus>('/api/auth/status'),
 
@@ -102,27 +124,38 @@ export const api = {
     }),
 
   verifyLoginCode: (email: string, code: string) =>
-    request<AuthStatus>('/api/auth/verify-code', {
-      method: 'POST',
-      body: JSON.stringify({ email, code }),
-    }),
+    captureAuthSession(
+      request<AuthStatus>('/api/auth/verify-code', {
+        method: 'POST',
+        body: JSON.stringify({ email, code }),
+      })
+    ),
 
   loginWithToken: (token: string) =>
-    request<AuthStatus>('/api/auth/login', {
-      method: 'POST',
-      body: JSON.stringify({ token }),
-    }),
+    captureAuthSession(
+      request<AuthStatus>('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ token }),
+      })
+    ),
 
   login: (username: string, password: string) =>
-    request<AuthStatus>('/api/auth/login', {
-      method: 'POST',
-      body: JSON.stringify({ username, password }),
-    }),
+    captureAuthSession(
+      request<AuthStatus>('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ username, password }),
+      })
+    ),
 
-  logout: () =>
-    request<AuthStatus>('/api/auth/logout', {
-      method: 'POST',
-    }),
+  logout: async () => {
+    try {
+      return await request<AuthStatus>('/api/auth/logout', {
+        method: 'POST',
+      });
+    } finally {
+      clearSessionProof();
+    }
+  },
 
   // --- Admin Users ---
   getAdminUsers: () => request<AdminUser[]>('/api/admin/users'),

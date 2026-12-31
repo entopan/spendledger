@@ -15,6 +15,7 @@ import sys
 import time
 from collections import defaultdict, deque
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -248,6 +249,11 @@ def decrypt_secret(stored: str) -> str:
 
 
 BACKGROUND_REQUEST_HEADER = "x-spendledger-background"
+DEVICE_ID_HEADER = "x-spendledger-device-id"
+SESSION_PROOF_HEADER = "x-spendledger-session-proof"
+
+_DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9._\-:]{8,128}$")
+_SESSION_PROOF_RE = re.compile(r"^[A-Za-z0-9._\-]{16,256}$")
 
 
 def get_effective_idle_timeout_seconds() -> int:
@@ -273,6 +279,73 @@ def is_background_request(request: Request) -> bool:
     return val in ("1", "true", "yes")
 
 
+def get_request_device_id(request: Request | None) -> str:
+    """Extract and validate the persistent per-device identifier header sent by the browser client."""
+    if request is None:
+        return ""
+    raw = request.headers.get(DEVICE_ID_HEADER, "").strip()
+    return raw if _DEVICE_ID_RE.match(raw) else ""
+
+
+def get_request_session_proof(request: Request | None) -> str:
+    """Extract and validate the ephemeral per-app-window proof header stored only in sessionStorage."""
+    if request is None:
+        return ""
+    raw = request.headers.get(SESSION_PROOF_HEADER, "").strip()
+    return raw if _SESSION_PROOF_RE.match(raw) else ""
+
+
+def parse_device_label(request: Request | None) -> str:
+    """Derive a concise human-readable device label from User-Agent (e.g. 'iPhone · Safari')."""
+    if request is None:
+        return "API Client"
+    ua = request.headers.get("user-agent", "").lower()
+    if not ua:
+        return "Browser"
+
+    if "iphone" in ua:
+        os_name = "iPhone"
+    elif "ipad" in ua:
+        os_name = "iPad"
+    elif "android" in ua:
+        os_name = "Android"
+    elif "mac os x" in ua or "macintosh" in ua:
+        os_name = "Mac"
+    elif "windows" in ua:
+        os_name = "Windows"
+    elif "linux" in ua:
+        os_name = "Linux"
+    else:
+        os_name = "Device"
+
+    if "edg/" in ua or "edgios" in ua:
+        browser = "Edge"
+    elif "firefox" in ua or "fxios" in ua:
+        browser = "Firefox"
+    elif "chrome" in ua or "crios" in ua:
+        browser = "Chrome"
+    elif "safari" in ua:
+        browser = "Safari"
+    else:
+        browser = "Browser"
+
+    return f"{os_name} · {browser}"
+
+
+def compute_device_binding_hash(device_id: str, session_proof: str) -> str:
+    """Compute a keyed HMAC binding hash tying a server session to (device_id, ephemeral session_proof)."""
+    msg = f"device-bind:v1:{device_id}:{session_proof}".encode("utf-8")
+    return hmac.new(get_session_secret(), msg, hashlib.sha256).hexdigest()
+
+
+def _device_id_tag(device_id: str) -> str:
+    return hashlib.sha256(device_id.encode("utf-8")).hexdigest()[:16]
+
+
+def _utc_iso_from_ts(ts: int) -> str:
+    return datetime.fromtimestamp(ts, tz=timezone.utc).replace(microsecond=0).isoformat()
+
+
 def _sign_payload(payload: dict) -> str:
     payload_b64 = _b64url_encode(
         json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
@@ -281,8 +354,8 @@ def _sign_payload(payload: dict) -> str:
     return f"{payload_b64}.{_b64url_encode(sig)}"
 
 
-def _decode_signed_payload_raw(token: str | None) -> dict | None:
-    """Verify HMAC signature and absolute expiry (exp), without checking inactivity timeout."""
+def _decode_signed_payload_unexpired_unchecked(token: str | None) -> dict | None:
+    """Verify HMAC signature and JSON shape without checking expiry (used for logout revocation)."""
     if not token or "." not in token:
         return None
     parts = token.split(".", 1)
@@ -299,8 +372,13 @@ def _decode_signed_payload_raw(token: str | None) -> dict | None:
         payload = json.loads(_b64url_decode(payload_b64).decode("utf-8"))
     except Exception:
         return None
+    return payload if isinstance(payload, dict) else None
 
-    if not isinstance(payload, dict):
+
+def _decode_signed_payload_raw(token: str | None) -> dict | None:
+    """Verify HMAC signature and absolute expiry (exp), without checking inactivity timeout."""
+    payload = _decode_signed_payload_unexpired_unchecked(token)
+    if not payload:
         return None
     if int(payload.get("exp", 0)) <= int(time.time()):
         return None
@@ -326,7 +404,7 @@ def _decode_signed_payload(token: str | None) -> dict | None:
 
 
 def is_token_idle_expired(token: str | None) -> bool:
-    """Return True when a signed, otherwise unexpired token has exceeded the inactivity TTL."""
+    """Return True when a signed, otherwise unexpired token has exceeded the optional inactivity TTL."""
     payload = _decode_signed_payload_raw(token)
     if not payload:
         return False
@@ -343,27 +421,197 @@ def refresh_session_token(token: str | None) -> str | None:
     return _sign_payload(updated)
 
 
+def _persist_user_session(
+    *,
+    user_id: str,
+    session_version: int,
+    now_ts: int,
+    exp_ts: int,
+    request: Request | None,
+) -> tuple[str, str, str]:
+    """Create a tracked server-side session row, optionally cryptographically bound to the caller's device."""
+    session_id = f"ses_{secrets.token_urlsafe(18)}"
+    device_id = get_request_device_id(request)
+    if device_id:
+        session_proof = secrets.token_urlsafe(32)
+        binding_hash = compute_device_binding_hash(device_id, session_proof)
+    else:
+        session_proof = ""
+        binding_hash = ""
+
+    now_iso = _utc_iso_from_ts(now_ts)
+    exp_iso = _utc_iso_from_ts(exp_ts)
+    prune_cutoff = _utc_iso_from_ts(now_ts - 7 * 86400)
+    device_label = parse_device_label(request)
+    ip_addr = get_client_ip(request) if request is not None else ""
+
+    with get_db() as conn:
+        conn.execute(
+            """
+            INSERT INTO user_sessions (
+                id, user_id, device_id, device_label, binding_hash,
+                session_version, ip_address, created_at, last_seen_at, expires_at, revoked_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+            """,
+            (
+                session_id,
+                user_id,
+                device_id,
+                device_label,
+                binding_hash,
+                int(session_version),
+                ip_addr,
+                now_iso,
+                now_iso,
+                exp_iso,
+            ),
+        )
+        conn.execute(
+            """
+            DELETE FROM user_sessions
+            WHERE user_id = ?
+              AND (expires_at <= ? OR (revoked_at IS NOT NULL AND revoked_at <= ?))
+            """,
+            (user_id, now_iso, prune_cutoff),
+        )
+
+    return session_id, device_id, session_proof
+
+
+def _verify_tracked_session(
+    payload: dict,
+    expected_user_id: str,
+    request: Request | None,
+) -> bool:
+    """Verify server-side session row is active, unexpired, and matches device + ephemeral window proof."""
+    sid = str(payload.get("sid") or "").strip()
+    if not sid:
+        return False
+
+    now_ts = int(time.time())
+    now_iso = _utc_iso_from_ts(now_ts)
+
+    with get_db() as conn:
+        row = conn.execute(
+            """
+            SELECT id, user_id, device_id, binding_hash, last_seen_at, expires_at, revoked_at
+            FROM user_sessions
+            WHERE id = ?
+            """,
+            (sid,),
+        ).fetchone()
+        if not row:
+            return False
+        if str(row["user_id"]) != expected_user_id:
+            return False
+        if row["revoked_at"] is not None:
+            return False
+        if str(row["expires_at"]) <= now_iso:
+            return False
+
+        binding_hash = str(row["binding_hash"] or "")
+        if binding_hash:
+            if request is None:
+                return False
+            req_device_id = get_request_device_id(request)
+            req_proof = get_request_session_proof(request)
+            if not req_device_id or not req_proof:
+                return False
+            stored_device_id = str(row["device_id"] or "")
+            if not stored_device_id or not hmac.compare_digest(req_device_id, stored_device_id):
+                return False
+            token_did = str(payload.get("did") or "")
+            if token_did and not hmac.compare_digest(token_did, _device_id_tag(req_device_id)):
+                return False
+            expected_hash = compute_device_binding_hash(req_device_id, req_proof)
+            if not hmac.compare_digest(expected_hash, binding_hash):
+                return False
+
+        # Throttle last_seen_at updates to at most once per minute per session.
+        last_seen_str = str(row["last_seen_at"] or "")
+        should_touch = True
+        if last_seen_str:
+            try:
+                last_dt = datetime.fromisoformat(last_seen_str)
+                if last_dt.tzinfo is None:
+                    last_dt = last_dt.replace(tzinfo=timezone.utc)
+                should_touch = (now_ts - int(last_dt.timestamp())) >= 60
+            except ValueError:
+                should_touch = True
+        if should_touch:
+            conn.execute(
+                "UPDATE user_sessions SET last_seen_at = ? WHERE id = ?",
+                (now_iso, sid),
+            )
+
+    return True
+
+
+def revoke_session_by_token(token: str | None) -> None:
+    """Revoke the server-side user_sessions row referenced by a session cookie token."""
+    payload = _decode_signed_payload_unexpired_unchecked(token)
+    if not payload:
+        return
+    sid = str(payload.get("sid") or "").strip()
+    if not sid:
+        return
+    now_iso = _utc_iso_from_ts(int(time.time()))
+    with get_db() as conn:
+        conn.execute(
+            "UPDATE user_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
+            (now_iso, sid),
+        )
+
+
+def revoke_all_user_sessions(conn, user_id: str) -> None:
+    """Revoke all active device sessions for a user inside an open DB transaction."""
+    now_iso = _utc_iso_from_ts(int(time.time()))
+    conn.execute(
+        "UPDATE user_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
+        (now_iso, user_id),
+    )
+
+
 def create_user_session_token(
-    user_id: str, email: str, role: str, session_version: int
-) -> str:
-    """Create a signed per-user session cookie token valid up to `session_max_age_days` with sliding idle TTL."""
+    user_id: str,
+    email: str,
+    role: str,
+    session_version: int,
+    request: Request | None = None,
+) -> tuple[str, str]:
+    """Create a device-bound per-user session cookie token and ephemeral window proof."""
     now = int(time.time())
     max_age = max(1, settings.session_max_age_days) * 86400
-    payload = {
+    exp = now + max_age
+    session_id, device_id, session_proof = _persist_user_session(
+        user_id=user_id,
+        session_version=session_version,
+        now_ts=now,
+        exp_ts=exp,
+        request=request,
+    )
+    payload: dict[str, object] = {
         "v": 2,
+        "sid": session_id,
         "uid": user_id,
         "email": normalize_email(email),
         "role": role,
         "sv": int(session_version),
         "iat": now,
         "la": now,
-        "exp": now + max_age,
+        "exp": exp,
     }
-    return _sign_payload(payload)
+    if device_id:
+        payload["did"] = _device_id_tag(device_id)
+    return _sign_payload(payload), session_proof
 
 
-def verify_user_session_token(token: str | None) -> CurrentUser | None:
-    """Verify a v2 user session token against HMAC signature, expiry, idle TTL, and live user status/version."""
+def verify_user_session_token(
+    token: str | None,
+    request: Request | None = None,
+) -> CurrentUser | None:
+    """Verify a v2 user session token against HMAC, expiry, user status/version, and device binding."""
     payload = _decode_signed_payload(token)
     if not payload or payload.get("v") != 2:
         return None
@@ -387,6 +635,9 @@ def verify_user_session_token(token: str | None) -> CurrentUser | None:
     if int(row["session_version"]) != int(payload.get("sv", -1)):
         return None
 
+    if not _verify_tracked_session(payload, uid, request):
+        return None
+
     return CurrentUser(
         id=str(row["id"]),
         email=str(row["email"]),
@@ -395,27 +646,48 @@ def verify_user_session_token(token: str | None) -> CurrentUser | None:
     )
 
 
-def create_session_token(username: str) -> str:
-    """Create a signed legacy single-user session token valid up to `session_max_age_days` with sliding idle TTL."""
+def create_session_token(
+    username: str,
+    request: Request | None = None,
+) -> tuple[str, str]:
+    """Create a device-bound legacy single-user session token and ephemeral window proof."""
     now = int(time.time())
     max_age = max(1, settings.session_max_age_days) * 86400
-    payload = {
+    exp = now + max_age
+    owner = _load_owner_user()
+    session_id, device_id, session_proof = _persist_user_session(
+        user_id=owner.id,
+        session_version=1,
+        now_ts=now,
+        exp_ts=exp,
+        request=request,
+    )
+    payload: dict[str, object] = {
         "v": 1,
+        "sid": session_id,
         "sub": username or settings.auth_username.strip() or "owner",
         "iat": now,
         "la": now,
-        "exp": now + max_age,
+        "exp": exp,
         "fp": credential_fingerprint(),
     }
-    return _sign_payload(payload)
+    if device_id:
+        payload["did"] = _device_id_tag(device_id)
+    return _sign_payload(payload), session_proof
 
 
-def verify_session_token(token: str | None) -> dict | None:
-    """Return decoded legacy session payload if valid, unexpired, and matching active credentials."""
+def verify_session_token(
+    token: str | None,
+    request: Request | None = None,
+) -> dict | None:
+    """Return decoded legacy session payload if valid, unexpired, matching credentials, and device-bound."""
     payload = _decode_signed_payload(token)
     if not payload or payload.get("v") == 2:
         return None
     if not hmac.compare_digest(str(payload.get("fp", "")), credential_fingerprint()):
+        return None
+    owner = _load_owner_user()
+    if not _verify_tracked_session(payload, owner.id, request):
         return None
     return payload
 
@@ -431,15 +703,23 @@ def should_set_secure_cookie(request: Request) -> bool:
 
 
 def set_session_cookie(response: Response, request: Request, session_token: str) -> None:
-    """Set the HttpOnly session cookie with Max-Age bounded by both absolute lifetime and idle TTL."""
-    abs_max_age = max(1, settings.session_max_age_days) * 86400
-    payload = _decode_signed_payload_raw(session_token)
-    if payload and payload.get("exp"):
-        remaining_abs = max(1, int(payload["exp"]) - int(time.time()))
-    else:
-        remaining_abs = abs_max_age
+    """Set the HttpOnly session cookie.
+
+    By default (`session_cookie_persistent=False`, `session_idle_timeout_seconds=0`), emits a
+    browser session-only cookie (no Max-Age/Expires) so the login stays active on the bound device
+    until the browser/app is closed or the device reboots.
+    """
     idle_ttl = get_effective_idle_timeout_seconds()
-    cookie_max_age = min(remaining_abs, idle_ttl) if idle_ttl > 0 else remaining_abs
+    cookie_max_age: int | None = None
+    if idle_ttl > 0 or settings.session_cookie_persistent:
+        abs_max_age = max(1, settings.session_max_age_days) * 86400
+        payload = _decode_signed_payload_raw(session_token)
+        if payload and payload.get("exp"):
+            remaining_abs = max(1, int(payload["exp"]) - int(time.time()))
+        else:
+            remaining_abs = abs_max_age
+        cookie_max_age = min(remaining_abs, idle_ttl) if idle_ttl > 0 else remaining_abs
+
     response.set_cookie(
         key=SESSION_COOKIE_NAME,
         value=session_token,
@@ -558,13 +838,13 @@ def get_misconfigured_message() -> str:
 
 
 def resolve_authenticated_user(request: Request) -> CurrentUser | None:
-    """Resolve the currently signed-in user from the request cookie, or None if unauthenticated."""
+    """Resolve the currently signed-in user from the request cookie & device binding, or None."""
     token = request.cookies.get(SESSION_COOKIE_NAME)
     if settings.auth_mode == "email_otp":
-        return verify_user_session_token(token)
+        return verify_user_session_token(token, request=request)
 
     # Legacy single-user token/password mode
-    session = verify_session_token(token)
+    session = verify_session_token(token, request=request)
     if not session:
         return None
     return _load_owner_user()

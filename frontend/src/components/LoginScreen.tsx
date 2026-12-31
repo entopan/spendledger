@@ -213,15 +213,15 @@ export function LoginScreen({
                 <ShieldCheck size={14} style={{ flexShrink: 0 }} />
                 <span>
                   {(() => {
-                    const ttl = authStatus.idle_timeout_seconds ?? 600;
-                    if (ttl <= 0) {
-                      return "Registered emails only — we'll email you a one-time 6-digit passcode. Each account stays signed in for 30 days with its own private ledger.";
+                    const ttl = authStatus.idle_timeout_seconds ?? 0;
+                    if (ttl > 0) {
+                      const label =
+                        ttl >= 60 && ttl % 60 === 0
+                          ? `${ttl / 60} ${ttl / 60 === 1 ? 'minute' : 'minutes'}`
+                          : `${ttl} ${ttl === 1 ? 'second' : 'seconds'}`;
+                      return `Registered emails only — we'll email you a one-time 6-digit passcode. Bound to this device and signs out after ${label} of inactivity.`;
                     }
-                    const label =
-                      ttl >= 60 && ttl % 60 === 0
-                        ? `${ttl / 60} ${ttl / 60 === 1 ? 'minute' : 'minutes'}`
-                        : `${ttl} ${ttl === 1 ? 'second' : 'seconds'}`;
-                    return `Registered emails only — we'll email you a one-time 6-digit passcode. For security, sessions automatically sign out after ${label} of inactivity.`;
+                    return "Registered emails only — we'll email you a one-time 6-digit passcode. Your login is bound to this device and stays signed in until you close the app/browser or reboot.";
                   })()}
                 </span>
               </p>
@@ -427,19 +427,19 @@ export function LoginScreen({
               <ShieldCheck size={14} style={{ flexShrink: 0 }} />
               <span>
                 {(() => {
-                  const ttl = authStatus.idle_timeout_seconds ?? 600;
-                  if (ttl <= 0) {
+                  const ttl = authStatus.idle_timeout_seconds ?? 0;
+                  if (ttl > 0) {
+                    const label =
+                      ttl >= 60 && ttl % 60 === 0
+                        ? `${ttl / 60} ${ttl / 60 === 1 ? 'minute' : 'minutes'}`
+                        : `${ttl} ${ttl === 1 ? 'second' : 'seconds'}`;
                     return isTokenMode
-                      ? 'Enter your access token once — your device stays signed in for 30 days. Save in iCloud Keychain for Face ID autofill.'
-                      : 'Save in iCloud Keychain to unlock with Face ID on iPhone. Sessions stay signed in for 30 days.';
+                      ? `Save in iCloud Keychain for Face ID autofill. Bound to this device and signs out after ${label} of inactivity.`
+                      : `Save in iCloud Keychain to unlock with Face ID on iPhone. Bound to this device and signs out after ${label} of inactivity.`;
                   }
-                  const label =
-                    ttl >= 60 && ttl % 60 === 0
-                      ? `${ttl / 60} ${ttl / 60 === 1 ? 'minute' : 'minutes'}`
-                      : `${ttl} ${ttl === 1 ? 'second' : 'seconds'}`;
                   return isTokenMode
-                    ? `Save in iCloud Keychain for Face ID autofill. For security, sessions automatically sign out after ${label} of inactivity.`
-                    : `Save in iCloud Keychain to unlock with Face ID on iPhone. For security, sessions automatically sign out after ${label} of inactivity.`;
+                    ? 'Save in iCloud Keychain for Face ID autofill. Bound to this device — stays signed in until you close the app/browser or reboot.'
+                    : 'Save in iCloud Keychain to unlock with Face ID on iPhone. Bound to this device — stays signed in until you close the app/browser or reboot.';
                 })()}
               </span>
             </p>

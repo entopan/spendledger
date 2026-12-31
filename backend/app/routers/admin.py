@@ -8,7 +8,13 @@ from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.database import get_db, seed_default_categories_for_user
 from app.models import AdminUserCreate, AdminUserOut, AdminUserUpdate
-from app.security import CurrentUser, is_valid_email, normalize_email, require_admin
+from app.security import (
+    CurrentUser,
+    is_valid_email,
+    normalize_email,
+    require_admin,
+    revoke_all_user_sessions,
+)
 
 router = APIRouter(
     prefix="/api/admin/users",
@@ -170,8 +176,10 @@ def update_registered_user(
                     "UPDATE email_passcodes SET used_at = ? WHERE email = ? AND used_at IS NULL",
                     (_utc_now_iso(), existing["email"]),
                 )
+                revoke_all_user_sessions(conn, user_id)
         if payload.revoke_sessions and payload.is_active is not False:
             updates.append("session_version = session_version + 1")
+            revoke_all_user_sessions(conn, user_id)
 
         if updates:
             conn.execute(

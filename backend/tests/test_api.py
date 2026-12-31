@@ -42,7 +42,8 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "auth_required", False)
     monkeypatch.setattr(settings, "plaid_env", "sandbox")
     monkeypatch.setattr(settings, "session_secret", "test-session-secret-for-pytest-only")
-    monkeypatch.setattr(settings, "session_idle_timeout_seconds", 600)
+    monkeypatch.setattr(settings, "session_idle_timeout_seconds", 0)
+    monkeypatch.setattr(settings, "session_cookie_persistent", False)
     monkeypatch.setattr(settings, "encryption_key", "test-encryption-key-for-pytest-only")
     reset_all_rate_limiters()
     init_db(str(db_file))
@@ -3513,4 +3514,157 @@ def test_session_idle_timeout_sliding_window_and_background_header(client: TestC
     )
     assert legacy_replayed.status_code == 401
     assert "inactivity" in legacy_replayed.json()["detail"].lower()
+
+
+def test_device_bound_session_persists_while_open_and_rejects_other_devices_or_closed_window(
+    client: TestClient, monkeypatch
+):
+    from app.security import SESSION_COOKIE_NAME
+
+    monkeypatch.setattr(settings, "owner_email", "owner@example.com")
+    monkeypatch.setattr(settings, "allow_console_otp", True)
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "session_idle_timeout_seconds", 0)
+    monkeypatch.setattr(settings, "session_cookie_persistent", False)
+    init_db(settings.db_path)
+
+    clock = {"now": 1_760_000_000.0}
+    monkeypatch.setattr("app.security.time.time", lambda: clock["now"])
+
+    # Default auth status reports idle_timeout_seconds=0 and device_bound=True
+    st0 = client.get("/api/auth/status")
+    assert st0.status_code == 200
+    assert st0.json()["idle_timeout_seconds"] == 0
+    assert st0.json()["device_bound"] is True
+    assert st0.json()["authenticated"] is False
+
+    captured = {}
+
+    def _fake_send(to_email, code, ttl_minutes):
+        captured["code"] = code
+        return "console"
+
+    monkeypatch.setattr(auth_router, "send_login_passcode", _fake_send)
+
+    device_id = "dev_iphone_primary_12345678"
+    iphone_ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+
+    assert client.post("/api/auth/request-code", json={"email": "owner@example.com"}).status_code == 200
+    ver = client.post(
+        "/api/auth/verify-code",
+        json={"email": "owner@example.com", "code": captured["code"]},
+        headers={"X-SpendLedger-Device-Id": device_id, "User-Agent": iphone_ua},
+    )
+    assert ver.status_code == 200
+    ver_body = ver.json()
+    assert ver_body["authenticated"] is True
+    assert ver_body["device_bound"] is True
+    proof = ver_body["session_proof"]
+    assert len(proof) >= 24
+
+    # Cookie MUST be a browser session-only cookie (no Max-Age or Expires) so closing app/reboot clears it
+    set_cookie = ver.headers.get("set-cookie", "")
+    assert f"{SESSION_COOKIE_NAME}=" in set_cookie
+    assert "httponly" in set_cookie.lower()
+    assert "max-age=" not in set_cookie.lower()
+    assert "expires=" not in set_cookie.lower()
+
+    session_cookie = client.cookies.get(SESSION_COOKIE_NAME)
+    assert session_cookie
+
+    # Verify tracked session row in SQLite
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT device_id, device_label, binding_hash, revoked_at FROM user_sessions LIMIT 1"
+        ).fetchone()
+        assert row is not None
+        assert row["device_id"] == device_id
+        assert row["device_label"] == "iPhone · Safari"
+        assert len(row["binding_hash"]) == 64
+        assert row["revoked_at"] is None
+
+    bound_headers = {
+        "X-SpendLedger-Device-Id": device_id,
+        "X-SpendLedger-Session-Proof": proof,
+        "Cookie": f"{SESSION_COOKIE_NAME}={session_cookie}",
+    }
+
+    # Stays logged in persistently while open — even after 4 hours of zero activity!
+    clock["now"] += 4 * 3600
+    ok_after_4h = client.get("/api/accounts", headers=bound_headers)
+    assert ok_after_4h.status_code == 200
+    assert "set-cookie" not in ok_after_4h.headers  # no unnecessary cookie rewrites
+
+    status_open = client.get("/api/auth/status", headers=bound_headers)
+    assert status_open.status_code == 200
+    assert status_open.json()["authenticated"] is True
+    assert status_open.json()["session_proof"] == ""  # never re-exposes proof on /status
+
+    # Simulated app/browser close or reboot (sessionStorage wiped -> missing session proof) is rejected
+    closed_headers = {
+        "X-SpendLedger-Device-Id": device_id,
+        "Cookie": f"{SESSION_COOKIE_NAME}={session_cookie}",
+    }
+    closed_acc = client.get("/api/accounts", headers=closed_headers)
+    assert closed_acc.status_code == 401
+
+    closed_status = client.get("/api/auth/status", headers=closed_headers)
+    assert closed_status.status_code == 200
+    assert closed_status.json()["authenticated"] is False
+
+    # Stolen cookie replayed from a different device is rejected even with the same proof
+    other_device_headers = {
+        "X-SpendLedger-Device-Id": "dev_other_laptop_99999999",
+        "X-SpendLedger-Session-Proof": proof,
+        "Cookie": f"{SESSION_COOKIE_NAME}={session_cookie}",
+    }
+    assert client.get("/api/accounts", headers=other_device_headers).status_code == 401
+
+    # Manual logout revokes the server-side session row immediately so cookie replay fails
+    logout_res = client.post("/api/auth/logout", headers=bound_headers)
+    assert logout_res.status_code == 200
+    assert logout_res.json()["authenticated"] is False
+
+    assert client.get("/api/accounts", headers=bound_headers).status_code == 401
+    with get_db() as conn:
+        row_after = conn.execute("SELECT revoked_at FROM user_sessions LIMIT 1").fetchone()
+        assert row_after["revoked_at"] is not None
+
+    # Legacy access-token mode also supports device-bound session-only logins
+    monkeypatch.setattr(settings, "owner_email", "")
+    monkeypatch.setattr(settings, "access_token_hash", hash_password("sl_device_bound_token_999"))
+    tok_login = client.post(
+        "/api/auth/login",
+        json={"token": "sl_device_bound_token_999"},
+        headers={"X-SpendLedger-Device-Id": device_id},
+    )
+    assert tok_login.status_code == 200
+    tok_proof = tok_login.json()["session_proof"]
+    assert tok_proof
+    tok_cookie = client.cookies.get(SESSION_COOKIE_NAME)
+    assert "max-age=" not in tok_login.headers.get("set-cookie", "").lower()
+
+    clock["now"] += 6 * 3600
+    assert (
+        client.get(
+            "/api/accounts",
+            headers={
+                "X-SpendLedger-Device-Id": device_id,
+                "X-SpendLedger-Session-Proof": tok_proof,
+                "Cookie": f"{SESSION_COOKIE_NAME}={tok_cookie}",
+            },
+        ).status_code
+        == 200
+    )
+    assert (
+        client.get(
+            "/api/accounts",
+            headers={
+                "X-SpendLedger-Device-Id": device_id,
+                "Cookie": f"{SESSION_COOKIE_NAME}={tok_cookie}",
+            },
+        ).status_code
+        == 401
+    )
+
 

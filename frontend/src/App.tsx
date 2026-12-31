@@ -28,6 +28,12 @@ import type {
   SyncResult,
 } from './types/finance';
 import {
+  broadcastDeviceSignOut,
+  clearSessionProof,
+  hydrateSessionProofFromOpenTabs,
+  subscribeDeviceSessionChannel,
+} from './utils/deviceSession';
+import {
   DEFAULT_REVIEW_PREFERENCES,
   resolveSwipeDateWindow,
 } from './utils/swipeDates';
@@ -110,7 +116,7 @@ export default function App() {
 
   const isUnlocked = Boolean(authStatus && authStatus.authenticated && !authStatus.misconfigured);
   const idleTimeoutSeconds =
-    authStatus && authStatus.auth_enabled ? (authStatus.idle_timeout_seconds ?? 600) : 0;
+    authStatus && authStatus.auth_enabled ? (authStatus.idle_timeout_seconds ?? 0) : 0;
   const idleTimeoutMs = idleTimeoutSeconds > 0 ? idleTimeoutSeconds * 1000 : 0;
 
   const clearPrivateState = useCallback(() => {
@@ -138,18 +144,25 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    api
-      .getAuthStatus()
-      .then((status) => {
+    (async () => {
+      try {
+        // Inherit ephemeral session proof if another SpendLedger tab is currently open on this device.
+        await hydrateSessionProofFromOpenTabs();
+        const status = await api.getAuthStatus();
         if (!active) return;
-        const ttlSec = status.auth_enabled ? (status.idle_timeout_seconds ?? 600) : 0;
+        const ttlSec = status.auth_enabled ? (status.idle_timeout_seconds ?? 0) : 0;
         if (status.auth_enabled && status.authenticated) {
           const now = Date.now();
           lastActivityRef.current = now;
           lastServerTouchRef.current = now;
           idleLoggingOutRef.current = false;
-          safeWriteTimestamp(LAST_ACTIVITY_STORAGE_KEY, now);
+          if (ttlSec > 0) {
+            safeWriteTimestamp(LAST_ACTIVITY_STORAGE_KEY, now);
+          } else {
+            safeRemoveStorageKey(LAST_ACTIVITY_STORAGE_KEY);
+          }
         } else if (status.auth_enabled && !status.authenticated && !status.misconfigured) {
+          clearSessionProof();
           if (status.message) {
             safeRemoveStorageKey(LAST_ACTIVITY_STORAGE_KEY);
             setAuthNotice(status.message);
@@ -159,11 +172,12 @@ export default function App() {
               safeRemoveStorageKey(LAST_ACTIVITY_STORAGE_KEY);
               setAuthNotice(formatIdleExpiredNotice(ttlSec));
             }
+          } else {
+            safeRemoveStorageKey(LAST_ACTIVITY_STORAGE_KEY);
           }
         }
         setAuthStatus(status);
-      })
-      .catch(() => {
+      } catch {
         if (active) {
           setAuthStatus({
             auth_enabled: true,
@@ -174,28 +188,51 @@ export default function App() {
             message: '',
             username: '',
             user: null,
-            idle_timeout_seconds: 600,
+            idle_timeout_seconds: 0,
+            device_bound: true,
           });
         }
-      })
-      .finally(() => {
+      } finally {
         if (active) setAuthLoading(false);
-      });
+      }
+    })();
     return () => {
       active = false;
     };
   }, []);
+
+  // Share the live ephemeral window proof with newly opened tabs on this device and sync sign-out.
+  useEffect(() => {
+    if (!authStatus?.auth_enabled || !isUnlocked) return;
+    return subscribeDeviceSessionChannel(() => {
+      safeRemoveStorageKey(LAST_ACTIVITY_STORAGE_KEY);
+      clearPrivateState();
+      setAuthNotice('Signed out cleanly.');
+      setAuthStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              authenticated: false,
+              message: '',
+              username: '',
+              user: null,
+            }
+          : prev
+      );
+    });
+  }, [authStatus?.auth_enabled, isUnlocked, clearPrivateState]);
 
   useEffect(() => {
     const handleUnauthorized = (event: Event) => {
       const customDetail =
         event instanceof CustomEvent && typeof event.detail === 'string' ? event.detail : '';
       safeRemoveStorageKey(LAST_ACTIVITY_STORAGE_KEY);
+      clearSessionProof();
       clearPrivateState();
       setAuthNotice(
         customDetail && customDetail.toLowerCase().includes('inactivity')
           ? customDetail
-          : 'Your session expired. Please sign in again.'
+          : 'Your session ended. Please sign in again.'
       );
       setAuthStatus((prev) => ({
         auth_enabled: true,
@@ -207,7 +244,8 @@ export default function App() {
         username: '',
         user: null,
         console_otp_active: prev?.console_otp_active,
-        idle_timeout_seconds: prev?.idle_timeout_seconds ?? 600,
+        idle_timeout_seconds: prev?.idle_timeout_seconds ?? 0,
+        device_bound: true,
       }));
     };
     window.addEventListener(UNAUTHORIZED_EVENT, handleUnauthorized);
@@ -431,10 +469,12 @@ export default function App() {
     safeRemoveStorageKey(LAST_ACTIVITY_STORAGE_KEY);
     try {
       const next = await api.logout();
+      broadcastDeviceSignOut();
       clearPrivateState();
       setAuthNotice('Signed out cleanly.');
       setAuthStatus(next);
     } catch {
+      broadcastDeviceSignOut();
       clearPrivateState();
       setAuthNotice('Signed out.');
       setAuthStatus((prev) =>
@@ -712,8 +752,10 @@ export default function App() {
           lastActivityRef.current = now;
           lastServerTouchRef.current = now;
           idleLoggingOutRef.current = false;
-          if (next.auth_enabled) {
+          if (next.auth_enabled && (next.idle_timeout_seconds ?? 0) > 0) {
             safeWriteTimestamp(LAST_ACTIVITY_STORAGE_KEY, now);
+          } else {
+            safeRemoveStorageKey(LAST_ACTIVITY_STORAGE_KEY);
           }
           setAuthNotice(null);
           setAuthStatus(next);

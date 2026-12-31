@@ -34,6 +34,7 @@ from app.security import (
     otp_request_email_hourly_limiter,
     otp_request_ip_limiter,
     resolve_authenticated_user,
+    revoke_session_by_token,
     set_session_cookie,
     verify_credentials,
     verify_otp_code_hash,
@@ -72,6 +73,7 @@ def get_auth_status(request: Request, response: Response):
             message=get_misconfigured_message(),
             console_otp_active=False,
             idle_timeout_seconds=idle_ttl,
+            device_bound=True,
         )
 
     if not settings.auth_enabled:
@@ -88,15 +90,17 @@ def get_auth_status(request: Request, response: Response):
             user=_user_summary(owner),
             console_otp_active=settings.console_otp_allowed,
             idle_timeout_seconds=idle_ttl,
+            device_bound=False,
         )
 
     user = resolve_authenticated_user(request)
     expired_msg = ""
     if user is None:
         raw_cookie = request.cookies.get(SESSION_COOKIE_NAME)
-        if is_token_idle_expired(raw_cookie):
+        if raw_cookie:
             clear_session_cookie(response, request)
-            expired_msg = format_idle_expired_message(idle_ttl)
+            if is_token_idle_expired(raw_cookie):
+                expired_msg = format_idle_expired_message(idle_ttl)
 
     return AuthStatusResponse(
         auth_enabled=True,
@@ -109,6 +113,7 @@ def get_auth_status(request: Request, response: Response):
         user=_user_summary(user),
         console_otp_active=settings.console_otp_allowed,
         idle_timeout_seconds=idle_ttl,
+        device_bound=True,
     )
 
 
@@ -334,11 +339,12 @@ def verify_login_code(payload: OtpVerifyPayload, request: Request, response: Res
     login_rate_limiter.record_success(ip_key)
     login_rate_limiter.record_success(email_key)
 
-    session_token = create_user_session_token(
+    session_token, session_proof = create_user_session_token(
         user_id=verified_user.id,
         email=verified_user.email,
         role=verified_user.role,
         session_version=verified_sv,
+        request=request,
     )
     set_session_cookie(response, request, session_token)
 
@@ -352,6 +358,8 @@ def verify_login_code(payload: OtpVerifyPayload, request: Request, response: Res
         user=_user_summary(verified_user),
         console_otp_active=settings.console_otp_allowed,
         idle_timeout_seconds=get_effective_idle_timeout_seconds(),
+        device_bound=bool(session_proof),
+        session_proof=session_proof,
     )
 
 
@@ -378,6 +386,7 @@ def login(payload: AuthLoginRequest, request: Request, response: Response):
             auth_mode=mode,  # type: ignore[arg-type]
             username_required=False,
             idle_timeout_seconds=idle_ttl,
+            device_bound=False,
         )
 
     client_ip = get_client_ip(request)
@@ -409,7 +418,7 @@ def login(payload: AuthLoginRequest, request: Request, response: Response):
 
     login_rate_limiter.record_success(client_ip)
     user_label = payload.username.strip() or settings.auth_username.strip() or "owner"
-    session_token = create_session_token(user_label)
+    session_token, session_proof = create_session_token(user_label, request=request)
     set_session_cookie(response, request, session_token)
 
     from app.security import _load_owner_user
@@ -423,12 +432,15 @@ def login(payload: AuthLoginRequest, request: Request, response: Response):
         username=user_label,
         user=_user_summary(owner),
         idle_timeout_seconds=idle_ttl,
+        device_bound=bool(session_proof),
+        session_proof=session_proof,
     )
 
 
 @router.post("/logout", response_model=AuthStatusResponse)
 def logout(request: Request, response: Response):
     mode = settings.auth_mode
+    revoke_session_by_token(request.cookies.get(SESSION_COOKIE_NAME))
     clear_session_cookie(response, request)
     return AuthStatusResponse(
         auth_enabled=settings.auth_enabled,
@@ -439,4 +451,5 @@ def logout(request: Request, response: Response):
         user=None,
         console_otp_active=settings.console_otp_allowed,
         idle_timeout_seconds=get_effective_idle_timeout_seconds(),
+        device_bound=True,
     )
