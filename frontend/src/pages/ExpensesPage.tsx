@@ -172,6 +172,7 @@ export function ExpensesPage({
   const [confirmingTxId, setConfirmingTxId] = useState<string | null>(null);
   const [confirmPrompt, setConfirmPrompt] = useState<{
     tx: Transaction;
+    displayMerchantName: string;
     otherExpenseCount: number;
     otherActionableCount: number;
     submitting: boolean;
@@ -179,17 +180,18 @@ export function ExpensesPage({
   } | null>(null);
 
   const commitQuickConfirm = useCallback(
-    async (tx: Transaction, applyToAll: boolean) => {
+    async (tx: Transaction, applyToAll: boolean, displayMerchantName?: string) => {
       const updated = await api.updateTransaction(tx.id, {
         category_id: tx.category_id,
         apply_category_to_same_merchant: applyToAll,
       });
       setItems((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
       const totalConfirmed = (updated.updated_same_merchant_count ?? 0) + 1;
+      const label = displayMerchantName || updated.merchant_name;
       const toastMsg =
         applyToAll && totalConfirmed > 1
-          ? `Confirmed all ${totalConfirmed} "${updated.merchant_name}" expenses as "${updated.category_name}" (100%).`
-          : `Confirmed "${updated.merchant_name}" as "${updated.category_name}" (100%).`;
+          ? `Confirmed all ${totalConfirmed} "${label}" expenses as "${updated.category_name}" (100%).`
+          : `Confirmed "${label}" as "${updated.category_name}" (100%).`;
       onDataMutated(updated, toastMsg);
     },
     [onDataMutated]
@@ -201,11 +203,13 @@ export function ExpensesPage({
       setConfirmingTxId(tx.id);
       try {
         const info = await api.getSameMerchantCount(tx.id);
+        const displayMerchantName = info.merchant_name || tx.merchant_name;
         const otherTotal = info.other_expense_count ?? 0;
         const otherActionable = info.other_unconfirmed_or_different_count ?? otherTotal;
         if (otherActionable > 0) {
           setConfirmPrompt({
             tx,
+            displayMerchantName,
             otherExpenseCount: otherTotal,
             otherActionableCount: otherActionable,
             submitting: false,
@@ -213,7 +217,7 @@ export function ExpensesPage({
           });
           return;
         }
-        await commitQuickConfirm(tx, false);
+        await commitQuickConfirm(tx, false, displayMerchantName);
       } catch (err) {
         onDataMutated(
           undefined,
@@ -230,9 +234,10 @@ export function ExpensesPage({
     async (applyToAll: boolean) => {
       if (!confirmPrompt || confirmPrompt.submitting) return;
       const targetTx = confirmPrompt.tx;
+      const targetLabel = confirmPrompt.displayMerchantName;
       setConfirmPrompt((prev) => (prev ? { ...prev, submitting: true, error: null } : null));
       try {
-        await commitQuickConfirm(targetTx, applyToAll);
+        await commitQuickConfirm(targetTx, applyToAll, targetLabel);
         setConfirmPrompt(null);
       } catch (err) {
         setConfirmPrompt((prev) =>
@@ -1164,12 +1169,12 @@ export function ExpensesPage({
             <div className="quick-confirm-summary">
               <div className="quick-confirm-summary-left">
                 <MerchantAvatar
-                  name={confirmPrompt.tx.merchant_name}
+                  name={confirmPrompt.displayMerchantName}
                   color={confirmPrompt.tx.category_color}
                 />
                 <div style={{ minWidth: 0 }}>
                   <div className="quick-confirm-merchant">
-                    {confirmPrompt.tx.merchant_name}
+                    {confirmPrompt.displayMerchantName}
                   </div>
                   <div className="quick-confirm-cat-row">
                     <span className="pill pill-category">{confirmPrompt.tx.category_name}</span>
@@ -1189,7 +1194,7 @@ export function ExpensesPage({
                   {confirmPrompt.otherExpenseCount === 1
                     ? 'is 1 other expense'
                     : `are ${confirmPrompt.otherExpenseCount} other expenses`}{' '}
-                  from <strong>{confirmPrompt.tx.merchant_name}</strong>. Categorize all{' '}
+                  from <strong>{confirmPrompt.displayMerchantName}</strong>. Categorize all{' '}
                   <strong>{confirmPrompt.otherExpenseCount + 1}</strong> as{' '}
                   <strong>{confirmPrompt.tx.category_name}</strong> (100% confidence) and remember
                   for future syncs?
@@ -1201,7 +1206,7 @@ export function ExpensesPage({
                     {confirmPrompt.otherActionableCount} other{' '}
                     {confirmPrompt.otherActionableCount === 1 ? 'expense' : 'expenses'}
                   </strong>{' '}
-                  from <strong>{confirmPrompt.tx.merchant_name}</strong> not yet confirmed as{' '}
+                  from <strong>{confirmPrompt.displayMerchantName}</strong> not yet confirmed as{' '}
                   <strong>{confirmPrompt.tx.category_name}</strong> ({confirmPrompt.otherExpenseCount}{' '}
                   other total). Categorize all{' '}
                   <strong>{confirmPrompt.otherExpenseCount + 1}</strong> as{' '}

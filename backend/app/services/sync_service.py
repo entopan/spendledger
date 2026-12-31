@@ -60,6 +60,21 @@ def _resolve_category_and_confidence(
             "SELECT category_id FROM merchant_rules WHERE user_id = ? AND merchant_key = ?",
             (user_id, merchant_key),
         ).fetchone()
+        if not rule and "zelle" in merchant_key:
+            # Backward compatibility for Zelle rules saved before trailing reference stripping.
+            legacy_rows = conn.execute(
+                """
+                SELECT merchant_key, category_id
+                FROM merchant_rules
+                WHERE user_id = ? AND merchant_key LIKE '%zelle%'
+                ORDER BY updated_at DESC
+                """,
+                (user_id,),
+            ).fetchall()
+            rule = next(
+                (r for r in legacy_rows if normalize_merchant_key(str(r["merchant_key"])) == merchant_key),
+                None,
+            )
         if rule and rule["category_id"] in by_id:
             return str(rule["category_id"]), 100
 

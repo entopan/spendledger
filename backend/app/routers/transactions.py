@@ -28,6 +28,7 @@ from app.services.categorization import (
     UserCategoryHistory,
     apply_swipe_decision,
     build_user_category_history,
+    clean_zelle_merchant_name,
     get_next_plausible_category,
     get_swipe_history_count,
     normalize_merchant_key,
@@ -310,6 +311,7 @@ def _build_review_card(
         next_plausible_category=next_badge,
         remaining_candidates=remaining_candidates,
         same_merchant_count=max(1, same_merchant_count),
+        same_merchant_label=clean_zelle_merchant_name(tx_out.merchant_name) or tx_out.merchant_name,
         default_apply_same_merchant=should_default_bulk_merchant(
             tx_out.merchant_name, tx_out.payment_channel
         ),
@@ -972,8 +974,9 @@ def get_same_merchant_count(
             for r in same_merchant_rows
             if str(r["category_id"]) != existing_cat_id or int(r["category_confidence"]) < 100
         )
+        display_merchant = clean_zelle_merchant_name(merchant_name) or merchant_name
         return SameMerchantCountOut(
-            merchant_name=merchant_name,
+            merchant_name=display_merchant,
             other_expense_count=other_count,
             other_unconfirmed_or_different_count=other_actionable,
         )

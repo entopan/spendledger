@@ -9,7 +9,15 @@ from fastapi.staticfiles import StaticFiles
 from app.config import settings
 from app.database import init_db
 from app.routers import accounts, admin, auth, categories, perks, recurring, summary, transactions
-from app.security import get_current_user
+from app.security import (
+    SESSION_COOKIE_NAME,
+    clear_session_cookie,
+    get_current_user,
+    is_background_request,
+    is_token_idle_expired,
+    refresh_session_token,
+    set_session_cookie,
+)
 
 
 @asynccontextmanager
@@ -37,6 +45,15 @@ app.add_middleware(
 )
 
 
+_NO_SLIDE_AUTH_PATHS = frozenset({
+    "/api/auth/status",
+    "/api/auth/logout",
+    "/api/auth/login",
+    "/api/auth/verify-code",
+    "/api/auth/request-code",
+})
+
+
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
     response = await call_next(request)
@@ -44,6 +61,22 @@ async def add_security_headers(request: Request, call_next):
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+
+    if settings.auth_enabled and request.url.path.startswith("/api/"):
+        cookie_token = request.cookies.get(SESSION_COOKIE_NAME)
+        if cookie_token:
+            if response.status_code == 401 and is_token_idle_expired(cookie_token):
+                clear_session_cookie(response, request)
+            elif (
+                response.status_code < 400
+                and getattr(request.state, "authenticated_session_valid", False)
+                and not is_background_request(request)
+                and request.url.path not in _NO_SLIDE_AUTH_PATHS
+            ):
+                refreshed = refresh_session_token(cookie_token)
+                if refreshed:
+                    set_session_cookie(response, request, refreshed)
+
     return response
 
 

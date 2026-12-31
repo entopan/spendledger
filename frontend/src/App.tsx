@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, UNAUTHORIZED_EVENT } from './api/client';
+import { API_ACTIVITY_EVENT, api, UNAUTHORIZED_EVENT } from './api/client';
 import { BrandLogo } from './components/BrandLogo';
 import { LinkBankModal } from './components/LinkBankModal';
 import { LoginScreen } from './components/LoginScreen';
@@ -33,6 +33,45 @@ import {
 } from './utils/swipeDates';
 
 const AUTO_SYNC_STALE_MS = 5 * 60 * 1000;
+const LAST_ACTIVITY_STORAGE_KEY = 'spendledger:last_activity_at';
+const IDLE_LOGOUT_STORAGE_KEY = 'spendledger:idle_logout_at';
+const ACTIVITY_THROTTLE_MS = 1000;
+
+function formatIdleExpiredNotice(seconds: number): string {
+  const safe = Math.max(1, Math.round(seconds));
+  const label =
+    safe >= 60 && safe % 60 === 0
+      ? `${safe / 60} ${safe / 60 === 1 ? 'minute' : 'minutes'}`
+      : `${safe} ${safe === 1 ? 'second' : 'seconds'}`;
+  return `Signed out after ${label} of inactivity. Please sign in again.`;
+}
+
+function safeReadTimestamp(key: string): number | null {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeWriteTimestamp(key: string, ts: number): void {
+  try {
+    window.localStorage.setItem(key, String(ts));
+  } catch {
+    // ignore storage quota/privacy mode errors
+  }
+}
+
+function safeRemoveStorageKey(key: string): void {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export default function App() {
   const { theme, toggleTheme } = useTheme();
@@ -65,7 +104,14 @@ export default function App() {
   const [refreshKey, setRefreshKey] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
 
+  const lastActivityRef = useRef<number>(Date.now());
+  const lastServerTouchRef = useRef<number>(Date.now());
+  const idleLoggingOutRef = useRef<boolean>(false);
+
   const isUnlocked = Boolean(authStatus && authStatus.authenticated && !authStatus.misconfigured);
+  const idleTimeoutSeconds =
+    authStatus && authStatus.auth_enabled ? (authStatus.idle_timeout_seconds ?? 600) : 0;
+  const idleTimeoutMs = idleTimeoutSeconds > 0 ? idleTimeoutSeconds * 1000 : 0;
 
   const clearPrivateState = useCallback(() => {
     setActiveTab('overview');
@@ -95,7 +141,27 @@ export default function App() {
     api
       .getAuthStatus()
       .then((status) => {
-        if (active) setAuthStatus(status);
+        if (!active) return;
+        const ttlSec = status.auth_enabled ? (status.idle_timeout_seconds ?? 600) : 0;
+        if (status.auth_enabled && status.authenticated) {
+          const now = Date.now();
+          lastActivityRef.current = now;
+          lastServerTouchRef.current = now;
+          idleLoggingOutRef.current = false;
+          safeWriteTimestamp(LAST_ACTIVITY_STORAGE_KEY, now);
+        } else if (status.auth_enabled && !status.authenticated && !status.misconfigured) {
+          if (status.message) {
+            safeRemoveStorageKey(LAST_ACTIVITY_STORAGE_KEY);
+            setAuthNotice(status.message);
+          } else if (ttlSec > 0) {
+            const prevActivity = safeReadTimestamp(LAST_ACTIVITY_STORAGE_KEY);
+            if (prevActivity && Date.now() - prevActivity >= ttlSec * 1000) {
+              safeRemoveStorageKey(LAST_ACTIVITY_STORAGE_KEY);
+              setAuthNotice(formatIdleExpiredNotice(ttlSec));
+            }
+          }
+        }
+        setAuthStatus(status);
       })
       .catch(() => {
         if (active) {
@@ -108,6 +174,7 @@ export default function App() {
             message: '',
             username: '',
             user: null,
+            idle_timeout_seconds: 600,
           });
         }
       })
@@ -120,9 +187,16 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const handleUnauthorized = () => {
+    const handleUnauthorized = (event: Event) => {
+      const customDetail =
+        event instanceof CustomEvent && typeof event.detail === 'string' ? event.detail : '';
+      safeRemoveStorageKey(LAST_ACTIVITY_STORAGE_KEY);
       clearPrivateState();
-      setAuthNotice('Your session expired. Please sign in again.');
+      setAuthNotice(
+        customDetail && customDetail.toLowerCase().includes('inactivity')
+          ? customDetail
+          : 'Your session expired. Please sign in again.'
+      );
       setAuthStatus((prev) => ({
         auth_enabled: true,
         authenticated: false,
@@ -133,11 +207,157 @@ export default function App() {
         username: '',
         user: null,
         console_otp_active: prev?.console_otp_active,
+        idle_timeout_seconds: prev?.idle_timeout_seconds ?? 600,
       }));
     };
     window.addEventListener(UNAUTHORIZED_EVENT, handleUnauthorized);
     return () => window.removeEventListener(UNAUTHORIZED_EVENT, handleUnauthorized);
   }, [clearPrivateState]);
+
+  // Enforce inactivity session timeout when auth is enabled (default 10 minutes).
+  useEffect(() => {
+    if (!authStatus?.auth_enabled || !isUnlocked || idleTimeoutMs <= 0) {
+      return;
+    }
+
+    const nowInit = Date.now();
+    lastActivityRef.current = nowInit;
+    lastServerTouchRef.current = nowInit;
+    idleLoggingOutRef.current = false;
+    safeWriteTimestamp(LAST_ACTIVITY_STORAGE_KEY, nowInit);
+
+    const touchIntervalMs = Math.max(5000, Math.min(120_000, Math.floor(idleTimeoutMs / 3)));
+    let timeoutId: number | null = null;
+    let lastDomMark = 0;
+
+    const triggerIdleLogout = (broadcast = true) => {
+      if (idleLoggingOutRef.current) return;
+      idleLoggingOutRef.current = true;
+      if (timeoutId !== null) {
+        window.clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+      safeRemoveStorageKey(LAST_ACTIVITY_STORAGE_KEY);
+      if (broadcast) {
+        safeWriteTimestamp(IDLE_LOGOUT_STORAGE_KEY, Date.now());
+      }
+      clearPrivateState();
+      setAuthNotice(formatIdleExpiredNotice(idleTimeoutSeconds));
+      setAuthStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              authenticated: false,
+              message: '',
+              username: '',
+              user: null,
+            }
+          : prev
+      );
+      void api.logout().catch(() => {});
+    };
+
+    const checkAndExpireIfIdle = (): boolean => {
+      const elapsed = Date.now() - lastActivityRef.current;
+      if (elapsed >= idleTimeoutMs) {
+        triggerIdleLogout(true);
+        return true;
+      }
+      return false;
+    };
+
+    const scheduleTimer = () => {
+      if (timeoutId !== null) {
+        window.clearTimeout(timeoutId);
+      }
+      const remaining = Math.max(50, idleTimeoutMs - (Date.now() - lastActivityRef.current));
+      timeoutId = window.setTimeout(() => {
+        checkAndExpireIfIdle();
+      }, remaining + 50);
+    };
+
+    const recordUserActivity = () => {
+      if (idleLoggingOutRef.current) return;
+      const now = Date.now();
+      if (now - lastActivityRef.current >= idleTimeoutMs) {
+        triggerIdleLogout(true);
+        return;
+      }
+      if (now - lastDomMark < ACTIVITY_THROTTLE_MS) {
+        return;
+      }
+      lastDomMark = now;
+      lastActivityRef.current = now;
+      safeWriteTimestamp(LAST_ACTIVITY_STORAGE_KEY, now);
+      scheduleTimer();
+
+      if (now - lastServerTouchRef.current >= touchIntervalMs) {
+        lastServerTouchRef.current = now;
+        void api.touchSession().catch(() => {});
+      }
+    };
+
+    const handleApiActivity = () => {
+      lastServerTouchRef.current = Date.now();
+    };
+
+    const handleWakeCheck = () => {
+      if (document.visibilityState === 'visible') {
+        checkAndExpireIfIdle();
+      }
+    };
+
+    const handleWindowFocus = () => {
+      checkAndExpireIfIdle();
+    };
+
+    const handleStorageSync = (evt: StorageEvent) => {
+      if (evt.key === IDLE_LOGOUT_STORAGE_KEY && evt.newValue) {
+        triggerIdleLogout(false);
+        return;
+      }
+      if (evt.key === LAST_ACTIVITY_STORAGE_KEY && evt.newValue) {
+        const remoteTs = Number(evt.newValue);
+        if (Number.isFinite(remoteTs) && remoteTs > lastActivityRef.current) {
+          lastActivityRef.current = remoteTs;
+          scheduleTimer();
+        }
+      }
+    };
+
+    scheduleTimer();
+    const safetyIntervalMs = Math.min(15_000, Math.max(1000, Math.floor(idleTimeoutMs / 4)));
+    const intervalId = window.setInterval(checkAndExpireIfIdle, safetyIntervalMs);
+
+    const activityEvents: (keyof WindowEventMap)[] = [
+      'pointerdown',
+      'keydown',
+      'touchstart',
+      'wheel',
+      'mousemove',
+    ];
+    for (const evtName of activityEvents) {
+      window.addEventListener(evtName, recordUserActivity, { passive: true });
+    }
+    window.addEventListener('scroll', recordUserActivity, { passive: true, capture: true });
+    window.addEventListener(API_ACTIVITY_EVENT, handleApiActivity);
+    window.addEventListener('focus', handleWindowFocus);
+    window.addEventListener('storage', handleStorageSync);
+    document.addEventListener('visibilitychange', handleWakeCheck);
+
+    return () => {
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
+      window.clearInterval(intervalId);
+      for (const evtName of activityEvents) {
+        window.removeEventListener(evtName, recordUserActivity);
+      }
+      window.removeEventListener('scroll', recordUserActivity, true);
+      window.removeEventListener(API_ACTIVITY_EVENT, handleApiActivity);
+      window.removeEventListener('focus', handleWindowFocus);
+      window.removeEventListener('storage', handleStorageSync);
+      document.removeEventListener('visibilitychange', handleWakeCheck);
+    };
+  }, [authStatus?.auth_enabled, isUnlocked, idleTimeoutMs, idleTimeoutSeconds, clearPrivateState]);
 
   useEffect(() => {
     if (!toast) return;
@@ -208,6 +428,7 @@ export default function App() {
   const bumpRefresh = useCallback(() => setRefreshKey((k) => k + 1), []);
 
   const handleSignOut = async () => {
+    safeRemoveStorageKey(LAST_ACTIVITY_STORAGE_KEY);
     try {
       const next = await api.logout();
       clearPrivateState();
@@ -257,7 +478,7 @@ export default function App() {
       syncingRef.current = true;
       setSyncing(true);
       try {
-        const results = await api.syncAll();
+        const results = await api.syncAll(silent);
         const added = results.reduce((s, r) => s + r.added, 0);
         const modified = results.reduce((s, r) => s + r.modified, 0);
         const removed = results.reduce((s, r) => s + r.removed, 0);
@@ -300,6 +521,7 @@ export default function App() {
   const maybeAutoSync = useCallback(() => {
     if (!isUnlocked || syncingRef.current) return;
     const now = Date.now();
+    if (idleTimeoutMs > 0 && now - lastActivityRef.current >= idleTimeoutMs) return;
     if (now - autoSyncAttemptRef.current < AUTO_SYNC_STALE_MS) return;
 
     const hasStalePlaid = institutions.some((inst) => {
@@ -313,7 +535,7 @@ export default function App() {
       autoSyncAttemptRef.current = now;
       void runSyncAll(true);
     }
-  }, [isUnlocked, institutions, runSyncAll]);
+  }, [isUnlocked, idleTimeoutMs, institutions, runSyncAll]);
 
   useEffect(() => {
     if (!isUnlocked) return;
@@ -486,6 +708,13 @@ export default function App() {
         theme={theme}
         onToggleTheme={toggleTheme}
         onAuthenticated={(next) => {
+          const now = Date.now();
+          lastActivityRef.current = now;
+          lastServerTouchRef.current = now;
+          idleLoggingOutRef.current = false;
+          if (next.auth_enabled) {
+            safeWriteTimestamp(LAST_ACTIVITY_STORAGE_KEY, now);
+          }
           setAuthNotice(null);
           setAuthStatus(next);
           bumpRefresh();

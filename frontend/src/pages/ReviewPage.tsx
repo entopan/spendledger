@@ -1110,8 +1110,8 @@ export function ReviewPage({
                   <span className="same-merchant-text">
                     {applySameMerchant
                       ? activeCard.same_merchant_count > 1
-                        ? `Apply to all ${activeCard.same_merchant_count} "${activeCard.transaction.merchant_name}" & remember`
-                        : `Remember "${activeCard.transaction.merchant_name}" for future syncs`
+                        ? `Apply to all ${activeCard.same_merchant_count} "${activeCard.same_merchant_label || activeCard.transaction.merchant_name}" & remember`
+                        : `Remember "${activeCard.same_merchant_label || activeCard.transaction.merchant_name}" for future syncs`
                       : activeCard.same_merchant_count > 1
                         ? `Only this expense · Tap to apply to all ${activeCard.same_merchant_count}`
                         : `Only this expense · Won't save merchant rule`}

@@ -55,6 +55,7 @@ export function TransactionSheet({
   const [incomeSource, setIncomeSource] = useState('other_income');
   const [applyToSameMerchant, setApplyToSameMerchant] = useState(false);
   const [sameMerchantOtherCount, setSameMerchantOtherCount] = useState<number | null>(null);
+  const [sameMerchantLabel, setSameMerchantLabel] = useState('');
   const [saving, setSaving] = useState(false);
   const [pairBusy, setPairBusy] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -73,6 +74,7 @@ export function TransactionSheet({
     setIncomeSource(transaction.income_source || 'other_income');
     setApplyToSameMerchant(false);
     setSameMerchantOtherCount(null);
+    setSameMerchantLabel(transaction.merchant_name);
     setPickerOpen(false);
     setCandidates([]);
     setError(null);
@@ -81,7 +83,10 @@ export function TransactionSheet({
     api
       .getSameMerchantCount(transaction.id)
       .then((res) => {
-        if (!cancelled) setSameMerchantOtherCount(res.other_expense_count);
+        if (!cancelled) {
+          setSameMerchantOtherCount(res.other_expense_count);
+          if (res.merchant_name) setSameMerchantLabel(res.merchant_name);
+        }
       })
       .catch(() => {
         if (!cancelled) setSameMerchantOtherCount(0);
@@ -528,7 +533,7 @@ export function TransactionSheet({
                       <>
                         Also change{' '}
                         <strong>
-                          all {sameMerchantOtherCount} other "{activeTx.merchant_name}"{' '}
+                          all {sameMerchantOtherCount} other "{sameMerchantLabel || activeTx.merchant_name}"{' '}
                           {sameMerchantOtherCount === 1 ? 'expense' : 'expenses'}
                         </strong>{' '}
                         to{' '}
@@ -543,7 +548,7 @@ export function TransactionSheet({
                         <strong>
                           {categories.find((c) => c.id === categoryId)?.name ?? 'this category'}
                         </strong>{' '}
-                        to all other & future "{activeTx.merchant_name}" expenses
+                        to all other & future "{sameMerchantLabel || activeTx.merchant_name}" expenses
                       </>
                     )}
                   </span>

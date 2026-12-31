@@ -42,6 +42,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "auth_required", False)
     monkeypatch.setattr(settings, "plaid_env", "sandbox")
     monkeypatch.setattr(settings, "session_secret", "test-session-secret-for-pytest-only")
+    monkeypatch.setattr(settings, "session_idle_timeout_seconds", 600)
     monkeypatch.setattr(settings, "encryption_key", "test-encryption-key-for-pytest-only")
     reset_all_rate_limiters()
     init_db(str(db_file))
@@ -3195,3 +3196,321 @@ def test_swipe_mark_as_income_and_recover(client: TestClient):
     assert restored_tx["income_source"] == ""
     assert restored_tx["income_locked"] is False
     assert restored_tx["category_confidence"] == orig_conf
+
+
+def test_zelle_trailing_reference_normalization_recurring_and_categorization(client: TestClient):
+    from datetime import date, timedelta
+    from app.database import OWNER_USER_ID, get_db
+    from app.providers.base import ProviderTransaction
+    from app.providers.plaid_live import PlaidLiveProvider
+    from app.services.categorization import clean_zelle_merchant_name, normalize_merchant_key
+    from app.services.sync_service import _resolve_category_and_confidence
+
+    # 1. Unit checks across major US bank Zelle formats & safety guards
+    assert clean_zelle_merchant_name("Zelle Payment To Wife Jpm999Vvcjwg") == "Zelle Payment To Wife"
+    assert (
+        clean_zelle_merchant_name("Zelle Payment To Dereck Pirela Jpm99Bx4Q9Ux")
+        == "Zelle Payment To Dereck Pirela"
+    )
+    assert (
+        clean_zelle_merchant_name("Quickpay With Zelle Payment To Lilya 8936704609")
+        == "Quickpay With Zelle Payment To Lilya"
+    )
+    assert (
+        clean_zelle_merchant_name("Quickpay With Zelle Payment To Alice Keith B. 10932456543")
+        == "Quickpay With Zelle Payment To Alice Keith B."
+    )
+    assert (
+        clean_zelle_merchant_name("Zelle payment to JOHN DOE Conf# 9a8b7c6d5")
+        == "Zelle payment to JOHN DOE"
+    )
+    assert (
+        clean_zelle_merchant_name("Zelle payment to JOHN DOE Conf# abcdefghi")
+        == "Zelle payment to JOHN DOE"
+    )
+    assert (
+        clean_zelle_merchant_name("Zelle Transfer Conf# 9f8e7d6c5; JOHN DOE")
+        == "Zelle Transfer JOHN DOE"
+    )
+    assert (
+        clean_zelle_merchant_name("ZELLE TO DOE JOHN ON 08/19 REF #PP012345678")
+        == "ZELLE TO DOE JOHN"
+    )
+    assert (
+        clean_zelle_merchant_name("Zelle payment to JOHN DOE - 21495820193")
+        == "Zelle payment to JOHN DOE"
+    )
+    assert (
+        clean_zelle_merchant_name("Zelle payment to JOHN DOE#9a8b7c6d")
+        == "Zelle payment to JOHN DOE"
+    )
+    assert (
+        clean_zelle_merchant_name("Zelle payment to JOHN DOE (JPM99AB3C4D)")
+        == "Zelle payment to JOHN DOE"
+    )
+    assert (
+        clean_zelle_merchant_name("Zelle payment to JOHN DOE JpmAbcDefGhi")
+        == "Zelle payment to JOHN DOE"
+    )
+    # Preserves normal Zelle names, phone-only payees, and non-Zelle merchants
+    assert clean_zelle_merchant_name("Zelle to Alex") == "Zelle to Alex"
+    assert clean_zelle_merchant_name("Zelle — Elena Home Cleaning") == "Zelle — Elena Home Cleaning"
+    assert clean_zelle_merchant_name("Zelle Payment To 1234567890") == "Zelle Payment To 1234567890"
+    assert clean_zelle_merchant_name("7-Eleven #12345") == "7-Eleven #12345"
+
+    assert (
+        normalize_merchant_key("Zelle Payment To Dereck Pirela Jpm99Bx4Q9Ux")
+        == normalize_merchant_key("Zelle Payment To Dereck Pirela Jpm99Atbw5Yu")
+        == "zelle payment to dereck pirela"
+    )
+
+    # 2. Plaid generic "Zelle" merchant_name falls back to richer `name` preserving payee
+    provider = PlaidLiveProvider()
+    converted = provider._convert_tx(
+        {
+            "transaction_id": "plaid_zelle_generic_1",
+            "account_id": "acc_chk_1",
+            "date": "2026-12-01",
+            "amount": 180.0,
+            "merchant_name": "Zelle",
+            "name": "Zelle Payment To Elena Cleaning Jpm99A1B2C3",
+            "original_description": "ZELLE PAYMENT TO ELENA CLEANING JPM99A1B2C3",
+            "pending": False,
+        },
+        {"acc_chk_1": "depository"},
+    )
+    assert converted is not None
+    assert converted.payment_channel == "zelle"
+    assert converted.merchant_name == "Zelle Payment To Elena Cleaning Jpm99A1B2C3"
+
+    # 3. End-to-end recurring consensus + Swipe/Expenses categorization ignoring trailing Zelle string
+    insts = client.get("/api/providers/institutions").json()
+    bank = insts[0]
+    link_res = client.post(
+        "/api/accounts/link",
+        json={
+            "provider_institution_id": bank["provider_institution_id"],
+            "selected_account_ids": [a["provider_account_id"] for a in bank["accounts"]],
+        },
+    )
+    assert link_res.status_code == 201
+    checking_acc = next(a for a in link_res.json()["institution"]["accounts"] if a["type"] == "depository")
+    cats = client.get("/api/categories").json()
+    home_cat = next(c for c in cats if c["name"] == "Home")
+    other_cat = next(c for c in cats if c["name"] == "Other")
+
+    today = date.today()
+    zelle_rows = [
+        ("tx_zelle_rec_1", (today - timedelta(days=62)).isoformat(), "Zelle Payment To Elena Cleaning Jpm99A1B2C3"),
+        ("tx_zelle_rec_2", (today - timedelta(days=32)).isoformat(), "Zelle Payment To Elena Cleaning Jpm99D4E5F6"),
+        ("tx_zelle_rec_3", (today - timedelta(days=2)).isoformat(), "Zelle Payment To Elena Cleaning Jpm99G7H8I9"),
+    ]
+    with get_db() as conn:
+        for tx_id, tx_date, m_name in zelle_rows:
+            conn.execute(
+                """
+                INSERT INTO transactions (
+                    id, user_id, account_id, provider_tx_id, date, posted_date,
+                    merchant_name, raw_description, amount, payment_channel,
+                    category_id, category_confidence, bank_category_code,
+                    bank_category_label, is_pending, is_transfer, is_income
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'zelle', ?, 20, 'P2P-ZELLE', 'TRANSFER_OUT', 0, 0, 0)
+                """,
+                (
+                    tx_id,
+                    OWNER_USER_ID,
+                    checking_acc["id"],
+                    f"prov_{tx_id}",
+                    tx_date,
+                    tx_date,
+                    m_name,
+                    m_name.upper(),
+                    175.00,
+                    other_cat["id"],
+                ),
+            )
+
+    # Recurring expenses should unify all 3 payments into a single monthly stream with clean display name
+    rec = client.get("/api/recurring")
+    assert rec.status_code == 200
+    active_streams = rec.json()["items"]
+    elena_stream = next(
+        (s for s in active_streams if s["merchant_key"] == "zelle payment to elena cleaning"),
+        None,
+    )
+    assert elena_stream is not None
+    assert elena_stream["merchant_name"] == "Zelle Payment To Elena Cleaning"
+    assert elena_stream["cadence"] == "monthly"
+    assert elena_stream["charge_count"] == 3
+    assert elena_stream["latest_amount"] == 175.0
+
+    # Same-merchant count ignores the trailing Zelle ID and displays the cleaned payee name
+    count_res = client.get("/api/transactions/tx_zelle_rec_3/same-merchant-count")
+    assert count_res.status_code == 200
+    count_body = count_res.json()
+    assert count_body["merchant_name"] == "Zelle Payment To Elena Cleaning"
+    assert count_body["other_expense_count"] == 2
+    assert count_body["other_unconfirmed_or_different_count"] == 2
+
+    # Swipe review queue recognizes all 3 as the same Zelle payee while keeping default bulk False
+    queue_res = client.get("/api/transactions/review-queue?limit=100")
+    assert queue_res.status_code == 200
+    queue = queue_res.json()
+    elena_card = next(c for c in queue["items"] if c["transaction"]["id"] == "tx_zelle_rec_3")
+    assert elena_card["same_merchant_count"] == 3
+    assert elena_card["same_merchant_label"] == "Zelle Payment To Elena Cleaning"
+    assert elena_card["default_apply_same_merchant"] is False
+
+    # Categorizing one Zelle tx with apply_category_to_same_merchant=True propagates to siblings
+    # with different trailing strings and stores a clean merchant rule for future syncs
+    patch_res = client.patch(
+        "/api/transactions/tx_zelle_rec_3",
+        json={"category_id": home_cat["id"], "apply_category_to_same_merchant": True},
+    )
+    assert patch_res.status_code == 200
+    assert patch_res.json()["updated_same_merchant_count"] == 2
+
+    with get_db() as conn:
+        rows_after = conn.execute(
+            "SELECT id, category_id, category_confidence FROM transactions WHERE id IN ('tx_zelle_rec_1','tx_zelle_rec_2','tx_zelle_rec_3')"
+        ).fetchall()
+        assert len(rows_after) == 3
+        for r in rows_after:
+            assert r["category_id"] == home_cat["id"]
+            assert r["category_confidence"] == 100
+
+        # Next month's synced Zelle tx with a brand-new trailing reference auto-matches the learned rule!
+        next_tx = ProviderTransaction(
+            provider_tx_id="prov_tx_zelle_rec_4",
+            provider_account_id=checking_acc["id"],
+            date=today.isoformat(),
+            posted_date=today.isoformat(),
+            merchant_name="Zelle Payment To Elena Cleaning Jpm99Z9Y8X7",
+            raw_description="ZELLE PAYMENT TO ELENA CLEANING JPM99Z9Y8X7",
+            amount=175.00,
+            payment_channel="zelle",
+            suggested_category="Other",
+            initial_confidence=20,
+        )
+        resolved_cat, resolved_conf = _resolve_category_and_confidence(conn, OWNER_USER_ID, next_tx)
+        assert resolved_cat == home_cat["id"]
+        assert resolved_conf == 100
+
+
+def test_session_idle_timeout_sliding_window_and_background_header(client: TestClient, monkeypatch):
+    from app.security import SESSION_COOKIE_NAME
+
+    # 1. Email OTP mode with 10-minute (600s) sliding inactivity timeout
+    monkeypatch.setattr(settings, "owner_email", "owner@example.com")
+    monkeypatch.setattr(settings, "allow_console_otp", True)
+    monkeypatch.setattr(settings, "auth_required", True)
+    monkeypatch.setattr(settings, "session_idle_timeout_seconds", 600)
+    init_db(settings.db_path)
+
+    clock = {"now": 1_750_000_000.0}
+    monkeypatch.setattr("app.security.time.time", lambda: clock["now"])
+
+    status_before = client.get("/api/auth/status")
+    assert status_before.status_code == 200
+    assert status_before.json()["idle_timeout_seconds"] == 600
+    assert status_before.json()["authenticated"] is False
+
+    # Capture OTP printed by console mode via monkeypatching email sender
+    captured_code = {}
+
+    def _fake_send(to_email, code, ttl_minutes):
+        captured_code["code"] = code
+        return "console"
+
+    monkeypatch.setattr(auth_router, "send_login_passcode", _fake_send)
+
+    req_res = client.post("/api/auth/request-code", json={"email": "owner@example.com"})
+    assert req_res.status_code == 200
+    ver_res = client.post(
+        "/api/auth/verify-code",
+        json={"email": "owner@example.com", "code": captured_code["code"]},
+    )
+    assert ver_res.status_code == 200
+    assert ver_res.json()["authenticated"] is True
+    assert ver_res.json()["idle_timeout_seconds"] == 600
+    set_cookie_header = ver_res.headers.get("set-cookie", "")
+    assert "Max-Age=600" in set_cookie_header
+
+    initial_cookie = client.cookies.get(SESSION_COOKIE_NAME)
+    assert initial_cookie
+
+    # 2. Background requests (X-SpendLedger-Background: 1) succeed while active,
+    #    but MUST NOT extend the sliding idle cookie
+    clock["now"] += 300  # +5 min
+    bg_res = client.post("/api/sync", headers={"X-SpendLedger-Background": "1"})
+    assert bg_res.status_code == 200
+    assert "set-cookie" not in bg_res.headers
+
+    # 3. Passive /api/auth/status also does NOT extend the sliding idle cookie
+    clock["now"] += 240  # +9 min total
+    passive_status = client.get("/api/auth/status")
+    assert passive_status.status_code == 200
+    assert passive_status.json()["authenticated"] is True
+    assert "set-cookie" not in passive_status.headers
+
+    # 4. Active user heartbeat POST /api/auth/touch slides `la` forward and issues refreshed cookie
+    clock["now"] += 10  # +9m10s total
+    touch_res = client.post("/api/auth/touch")
+    assert touch_res.status_code == 200
+    assert touch_res.json() == {"ok": True, "idle_timeout_seconds": 600}
+    assert "set-cookie" in touch_res.headers
+    refreshed_cookie = client.cookies.get(SESSION_COOKIE_NAME)
+    assert refreshed_cookie and refreshed_cookie != initial_cookie
+
+    # 5. At +16m40s from login (only 7m30s since touch), user activity still succeeds and slides window
+    clock["now"] += 450
+    acc_res = client.get("/api/accounts")
+    assert acc_res.status_code == 200
+    assert "set-cookie" in acc_res.headers
+    latest_cookie = client.cookies.get(SESSION_COOKIE_NAME)
+    assert latest_cookie and latest_cookie != refreshed_cookie
+
+    # 6. After >10 minutes (605s) of no activity:
+    #    (a) Cookie Max-Age=600 auto-expires on the client so requests are unauthorized (401)
+    clock["now"] += 605
+    auto_expired_res = client.get("/api/accounts")
+    assert auto_expired_res.status_code == 401
+
+    #    (b) Even if a stale cookie is replayed directly in the Cookie header, the server
+    #        rejects it based on HMAC `la`, explains the 10-minute inactivity timeout, and clears it
+    replayed_res = client.get(
+        "/api/accounts",
+        headers={"Cookie": f"{SESSION_COOKIE_NAME}={latest_cookie}"},
+    )
+    assert replayed_res.status_code == 401
+    assert "10 minutes of inactivity" in replayed_res.json()["detail"]
+    set_cookie_clear = replayed_res.headers.get("set-cookie", "").lower()
+    assert "max-age=0" in set_cookie_clear or "expires=" in set_cookie_clear
+
+    #    (c) Replaying the stale cookie against /api/auth/status reports the inactivity logout message
+    status_expired = client.get(
+        "/api/auth/status",
+        headers={"Cookie": f"{SESSION_COOKIE_NAME}={latest_cookie}"},
+    )
+    assert status_expired.status_code == 200
+    assert status_expired.json()["authenticated"] is False
+    assert "10 minutes of inactivity" in status_expired.json()["message"]
+
+    # 7. Legacy single-user token mode enforces the exact same 10-minute idle TTL
+    monkeypatch.setattr(settings, "owner_email", "")
+    monkeypatch.setattr(settings, "access_token_hash", hash_password("sl_idle_test_token_12345"))
+    login_res = client.post("/api/auth/login", json={"token": "sl_idle_test_token_12345"})
+    assert login_res.status_code == 200
+    assert login_res.json()["authenticated"] is True
+    legacy_cookie = client.cookies.get(SESSION_COOKIE_NAME)
+    assert legacy_cookie
+
+    clock["now"] += 601
+    assert client.get("/api/accounts").status_code == 401
+    legacy_replayed = client.get(
+        "/api/accounts",
+        headers={"Cookie": f"{SESSION_COOKIE_NAME}={legacy_cookie}"},
+    )
+    assert legacy_replayed.status_code == 401
+    assert "inactivity" in legacy_replayed.json()["detail"].lower()
+

@@ -36,15 +36,26 @@ import type {
 } from '../types/finance';
 
 export const UNAUTHORIZED_EVENT = 'spendledger:unauthorized';
+export const API_ACTIVITY_EVENT = 'spendledger:api-activity';
 
-async function request<T>(url: string, init?: RequestInit): Promise<T> {
+interface ApiRequestInit extends RequestInit {
+  background?: boolean;
+}
+
+async function request<T>(url: string, init?: ApiRequestInit): Promise<T> {
+  const { background, headers: initHeaders, ...restInit } = init ?? {};
+  const mergedHeaders: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...((initHeaders as Record<string, string> | undefined) ?? {}),
+  };
+  if (background) {
+    mergedHeaders['X-SpendLedger-Background'] = '1';
+  }
+
   const res = await fetch(url, {
     credentials: 'same-origin',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(init?.headers ?? {}),
-    },
-    ...init,
+    headers: mergedHeaders,
+    ...restInit,
   });
 
   if (!res.ok) {
@@ -55,10 +66,19 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
     } catch {
       // keep default message
     }
-    if (res.status === 401 && !url.startsWith('/api/auth/')) {
-      window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT));
+    if (res.status === 401 && (!url.startsWith('/api/auth/') || url === '/api/auth/touch')) {
+      window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT, { detail }));
     }
     throw new Error(detail);
+  }
+
+  if (
+    !background &&
+    url !== '/api/auth/status' &&
+    url !== '/api/auth/logout' &&
+    url !== '/api/auth/request-code'
+  ) {
+    window.dispatchEvent(new Event(API_ACTIVITY_EVENT));
   }
 
   if (res.status === 204) {
@@ -69,6 +89,11 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   getAuthStatus: () => request<AuthStatus>('/api/auth/status'),
+
+  touchSession: () =>
+    request<{ ok: boolean; idle_timeout_seconds: number }>('/api/auth/touch', {
+      method: 'POST',
+    }),
 
   requestLoginCode: (email: string) =>
     request<OtpRequestResponse>('/api/auth/request-code', {
@@ -152,10 +177,11 @@ export const api = {
       body: JSON.stringify(institutionId ? { institution_id: institutionId } : {}),
     }),
 
-  completePlaidLink: (link_token: string) =>
+  completePlaidLink: (link_token: string, background = false) =>
     request<PlaidCompleteResponse>('/api/plaid/complete', {
       method: 'POST',
       body: JSON.stringify({ link_token }),
+      background,
     }),
 
   sandboxQuickLink: (institution_id = 'ins_109508') =>
@@ -167,7 +193,8 @@ export const api = {
   syncInstitution: (institutionId: string) =>
     request<SyncResult>(`/api/accounts/${institutionId}/sync`, { method: 'POST' }),
 
-  syncAll: () => request<SyncResult[]>('/api/sync', { method: 'POST' }),
+  syncAll: (background = false) =>
+    request<SyncResult[]>('/api/sync', { method: 'POST', background }),
 
   unlinkInstitution: (institutionId: string) =>
     request<void>(`/api/accounts/${institutionId}`, { method: 'DELETE' }),

@@ -18,7 +18,7 @@ from app.models import (
     RecurringStatus,
     RecurringSummaryResponse,
 )
-from app.services.categorization import normalize_merchant_key
+from app.services.categorization import clean_zelle_merchant_name, normalize_merchant_key
 
 
 @dataclass(frozen=True)
@@ -347,7 +347,8 @@ def _analyze_merchant_stream(
         return None
 
     latest = deduped[-1]
-    merchant_name = str(latest["merchant_name"])
+    raw_merchant_name = str(latest["merchant_name"])
+    merchant_name = clean_zelle_merchant_name(raw_merchant_name) or raw_merchant_name
     raw_description = str(latest["raw_description"] or "")
     category_name = str(latest["category_name"] or "")
     bank_label = str(latest["bank_category_label"] or "")
@@ -511,10 +512,14 @@ def build_recurring_summary(
     ref_today = today or datetime.now(timezone.utc).date()
 
     override_rows = conn.execute(
-        "SELECT merchant_key, status FROM recurring_overrides WHERE user_id = ?",
+        "SELECT merchant_key, status FROM recurring_overrides WHERE user_id = ? ORDER BY updated_at ASC",
         (user_id,),
     ).fetchall()
-    overrides = {str(r["merchant_key"]): str(r["status"]) for r in override_rows}
+    overrides = {
+        normalize_merchant_key(str(r["merchant_key"])): str(r["status"])
+        for r in override_rows
+        if normalize_merchant_key(str(r["merchant_key"]))
+    }
 
     tx_rows = conn.execute(
         """

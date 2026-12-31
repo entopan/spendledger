@@ -1,12 +1,13 @@
 import time
 from datetime import datetime, timedelta, timezone
-from fastapi import APIRouter, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
 from app.config import settings
 from app.database import get_db
 from app.models import (
     AuthLoginRequest,
     AuthStatusResponse,
+    AuthTouchResponse,
     OtpRequestPayload,
     OtpRequestResponse,
     OtpVerifyPayload,
@@ -15,12 +16,17 @@ from app.models import (
 from app.security import (
     CurrentUser,
     SESSION_COOKIE_NAME,
+    clear_session_cookie,
     create_session_token,
     create_user_session_token,
+    format_idle_expired_message,
     generate_otp_code,
     get_client_ip,
+    get_current_user,
+    get_effective_idle_timeout_seconds,
     get_misconfigured_message,
     hash_otp_code,
+    is_token_idle_expired,
     is_valid_email,
     login_rate_limiter,
     normalize_email,
@@ -28,7 +34,7 @@ from app.security import (
     otp_request_email_hourly_limiter,
     otp_request_ip_limiter,
     resolve_authenticated_user,
-    should_set_secure_cookie,
+    set_session_cookie,
     verify_credentials,
     verify_otp_code_hash,
 )
@@ -53,8 +59,9 @@ def _user_summary(user: CurrentUser | None) -> UserSummaryOut | None:
 
 
 @router.get("/status", response_model=AuthStatusResponse)
-def get_auth_status(request: Request):
+def get_auth_status(request: Request, response: Response):
     mode = settings.auth_mode
+    idle_ttl = get_effective_idle_timeout_seconds()
     if settings.auth_misconfigured:
         return AuthStatusResponse(
             auth_enabled=True,
@@ -64,6 +71,7 @@ def get_auth_status(request: Request):
             misconfigured=True,
             message=get_misconfigured_message(),
             console_otp_active=False,
+            idle_timeout_seconds=idle_ttl,
         )
 
     if not settings.auth_enabled:
@@ -79,18 +87,37 @@ def get_auth_status(request: Request):
             username=owner.email,
             user=_user_summary(owner),
             console_otp_active=settings.console_otp_allowed,
+            idle_timeout_seconds=idle_ttl,
         )
 
     user = resolve_authenticated_user(request)
+    expired_msg = ""
+    if user is None:
+        raw_cookie = request.cookies.get(SESSION_COOKIE_NAME)
+        if is_token_idle_expired(raw_cookie):
+            clear_session_cookie(response, request)
+            expired_msg = format_idle_expired_message(idle_ttl)
+
     return AuthStatusResponse(
         auth_enabled=True,
         authenticated=user is not None,
         auth_mode=mode,  # type: ignore[arg-type]
         username_required=mode == "password" and bool(settings.auth_username.strip()),
         misconfigured=False,
+        message=expired_msg,
         username=user.email if user else "",
         user=_user_summary(user),
         console_otp_active=settings.console_otp_allowed,
+        idle_timeout_seconds=idle_ttl,
+    )
+
+
+@router.post("/touch", response_model=AuthTouchResponse)
+def touch_session(_current_user: CurrentUser = Depends(get_current_user)):
+    """Keep an actively-used session alive; sliding cookie refresh happens in middleware."""
+    return AuthTouchResponse(
+        ok=True,
+        idle_timeout_seconds=get_effective_idle_timeout_seconds(),
     )
 
 
@@ -313,16 +340,7 @@ def verify_login_code(payload: OtpVerifyPayload, request: Request, response: Res
         role=verified_user.role,
         session_version=verified_sv,
     )
-    max_age = max(1, settings.session_max_age_days) * 86400
-    response.set_cookie(
-        key=SESSION_COOKIE_NAME,
-        value=session_token,
-        max_age=max_age,
-        httponly=True,
-        samesite="lax",
-        secure=should_set_secure_cookie(request),
-        path="/",
-    )
+    set_session_cookie(response, request, session_token)
 
     return AuthStatusResponse(
         auth_enabled=True,
@@ -333,12 +351,14 @@ def verify_login_code(payload: OtpVerifyPayload, request: Request, response: Res
         username=verified_user.email,
         user=_user_summary(verified_user),
         console_otp_active=settings.console_otp_allowed,
+        idle_timeout_seconds=get_effective_idle_timeout_seconds(),
     )
 
 
 @router.post("/login", response_model=AuthStatusResponse)
 def login(payload: AuthLoginRequest, request: Request, response: Response):
     mode = settings.auth_mode
+    idle_ttl = get_effective_idle_timeout_seconds()
     if mode == "email_otp":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -357,6 +377,7 @@ def login(payload: AuthLoginRequest, request: Request, response: Response):
             authenticated=True,
             auth_mode=mode,  # type: ignore[arg-type]
             username_required=False,
+            idle_timeout_seconds=idle_ttl,
         )
 
     client_ip = get_client_ip(request)
@@ -389,17 +410,7 @@ def login(payload: AuthLoginRequest, request: Request, response: Response):
     login_rate_limiter.record_success(client_ip)
     user_label = payload.username.strip() or settings.auth_username.strip() or "owner"
     session_token = create_session_token(user_label)
-    max_age = max(1, settings.session_max_age_days) * 86400
-
-    response.set_cookie(
-        key=SESSION_COOKIE_NAME,
-        value=session_token,
-        max_age=max_age,
-        httponly=True,
-        samesite="lax",
-        secure=should_set_secure_cookie(request),
-        path="/",
-    )
+    set_session_cookie(response, request, session_token)
 
     from app.security import _load_owner_user
 
@@ -411,19 +422,14 @@ def login(payload: AuthLoginRequest, request: Request, response: Response):
         username_required=mode == "password" and bool(settings.auth_username.strip()),
         username=user_label,
         user=_user_summary(owner),
+        idle_timeout_seconds=idle_ttl,
     )
 
 
 @router.post("/logout", response_model=AuthStatusResponse)
 def logout(request: Request, response: Response):
     mode = settings.auth_mode
-    response.delete_cookie(
-        key=SESSION_COOKIE_NAME,
-        path="/",
-        httponly=True,
-        samesite="lax",
-        secure=should_set_secure_cookie(request),
-    )
+    clear_session_cookie(response, request)
     return AuthStatusResponse(
         auth_enabled=settings.auth_enabled,
         authenticated=not settings.auth_enabled,
@@ -432,4 +438,5 @@ def logout(request: Request, response: Response):
         misconfigured=settings.auth_misconfigured,
         user=None,
         console_otp_active=settings.console_otp_allowed,
+        idle_timeout_seconds=get_effective_idle_timeout_seconds(),
     )

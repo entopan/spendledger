@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
-from fastapi import Depends, HTTPException, Request, status
+from fastapi import Depends, HTTPException, Request, Response, status
 
 from app.config import settings
 from app.database import DEFAULT_OWNER_EMAIL, OWNER_USER_ID, get_db
@@ -247,6 +247,32 @@ def decrypt_secret(stored: str) -> str:
         ) from exc
 
 
+BACKGROUND_REQUEST_HEADER = "x-spendledger-background"
+
+
+def get_effective_idle_timeout_seconds() -> int:
+    """Return configured session inactivity timeout in seconds (0 disables idle expiration)."""
+    return max(0, int(settings.session_idle_timeout_seconds))
+
+
+def format_idle_timeout_label(seconds: int | None = None) -> str:
+    ttl = get_effective_idle_timeout_seconds() if seconds is None else max(0, int(seconds))
+    if ttl >= 60 and ttl % 60 == 0:
+        mins = ttl // 60
+        return f"{mins} minute" if mins == 1 else f"{mins} minutes"
+    return f"{ttl} second" if ttl == 1 else f"{ttl} seconds"
+
+
+def format_idle_expired_message(seconds: int | None = None) -> str:
+    return f"Signed out after {format_idle_timeout_label(seconds)} of inactivity. Please sign in again."
+
+
+def is_background_request(request: Request) -> bool:
+    """Return True when the client marks a request as passive/background so it won't extend idle TTL."""
+    val = request.headers.get(BACKGROUND_REQUEST_HEADER, "").strip().lower()
+    return val in ("1", "true", "yes")
+
+
 def _sign_payload(payload: dict) -> str:
     payload_b64 = _b64url_encode(
         json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
@@ -255,7 +281,8 @@ def _sign_payload(payload: dict) -> str:
     return f"{payload_b64}.{_b64url_encode(sig)}"
 
 
-def _decode_signed_payload(token: str | None) -> dict | None:
+def _decode_signed_payload_raw(token: str | None) -> dict | None:
+    """Verify HMAC signature and absolute expiry (exp), without checking inactivity timeout."""
     if not token or "." not in token:
         return None
     parts = token.split(".", 1)
@@ -280,10 +307,46 @@ def _decode_signed_payload(token: str | None) -> dict | None:
     return payload
 
 
+def _is_payload_idle_expired(payload: dict, now: int | None = None) -> bool:
+    idle_ttl = get_effective_idle_timeout_seconds()
+    if idle_ttl <= 0:
+        return False
+    current_ts = int(time.time()) if now is None else now
+    last_activity = int(payload.get("la") or payload.get("iat") or 0)
+    return (current_ts - last_activity) > idle_ttl
+
+
+def _decode_signed_payload(token: str | None) -> dict | None:
+    payload = _decode_signed_payload_raw(token)
+    if not payload:
+        return None
+    if _is_payload_idle_expired(payload):
+        return None
+    return payload
+
+
+def is_token_idle_expired(token: str | None) -> bool:
+    """Return True when a signed, otherwise unexpired token has exceeded the inactivity TTL."""
+    payload = _decode_signed_payload_raw(token)
+    if not payload:
+        return False
+    return _is_payload_idle_expired(payload)
+
+
+def refresh_session_token(token: str | None) -> str | None:
+    """Slide the last-activity timestamp (`la`) forward on a valid, non-expired token without extending `exp`."""
+    payload = _decode_signed_payload(token)
+    if not payload:
+        return None
+    updated = dict(payload)
+    updated["la"] = int(time.time())
+    return _sign_payload(updated)
+
+
 def create_user_session_token(
     user_id: str, email: str, role: str, session_version: int
 ) -> str:
-    """Create a signed per-user session cookie token valid for `session_max_age_days`."""
+    """Create a signed per-user session cookie token valid up to `session_max_age_days` with sliding idle TTL."""
     now = int(time.time())
     max_age = max(1, settings.session_max_age_days) * 86400
     payload = {
@@ -293,13 +356,14 @@ def create_user_session_token(
         "role": role,
         "sv": int(session_version),
         "iat": now,
+        "la": now,
         "exp": now + max_age,
     }
     return _sign_payload(payload)
 
 
 def verify_user_session_token(token: str | None) -> CurrentUser | None:
-    """Verify a v2 user session token against HMAC signature, expiry, and live user status/version."""
+    """Verify a v2 user session token against HMAC signature, expiry, idle TTL, and live user status/version."""
     payload = _decode_signed_payload(token)
     if not payload or payload.get("v") != 2:
         return None
@@ -332,13 +396,14 @@ def verify_user_session_token(token: str | None) -> CurrentUser | None:
 
 
 def create_session_token(username: str) -> str:
-    """Create a signed legacy single-user session token valid for `session_max_age_days`."""
+    """Create a signed legacy single-user session token valid up to `session_max_age_days` with sliding idle TTL."""
     now = int(time.time())
     max_age = max(1, settings.session_max_age_days) * 86400
     payload = {
         "v": 1,
         "sub": username or settings.auth_username.strip() or "owner",
         "iat": now,
+        "la": now,
         "exp": now + max_age,
         "fp": credential_fingerprint(),
     }
@@ -363,6 +428,38 @@ def should_set_secure_cookie(request: Request) -> bool:
         return False
     forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
     return forwarded_proto == "https" or request.url.scheme == "https"
+
+
+def set_session_cookie(response: Response, request: Request, session_token: str) -> None:
+    """Set the HttpOnly session cookie with Max-Age bounded by both absolute lifetime and idle TTL."""
+    abs_max_age = max(1, settings.session_max_age_days) * 86400
+    payload = _decode_signed_payload_raw(session_token)
+    if payload and payload.get("exp"):
+        remaining_abs = max(1, int(payload["exp"]) - int(time.time()))
+    else:
+        remaining_abs = abs_max_age
+    idle_ttl = get_effective_idle_timeout_seconds()
+    cookie_max_age = min(remaining_abs, idle_ttl) if idle_ttl > 0 else remaining_abs
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=session_token,
+        max_age=cookie_max_age,
+        httponly=True,
+        samesite="lax",
+        secure=should_set_secure_cookie(request),
+        path="/",
+    )
+
+
+def clear_session_cookie(response: Response, request: Request) -> None:
+    """Clear the HttpOnly session cookie cleanly."""
+    response.delete_cookie(
+        key=SESSION_COOKIE_NAME,
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=should_set_secure_cookie(request),
+    )
 
 
 def get_client_ip(request: Request) -> str:
@@ -485,15 +582,20 @@ def get_current_user(request: Request) -> CurrentUser:
 
     user = resolve_authenticated_user(request)
     if not user:
-        detail = (
-            "Please sign in with your registered email and passcode."
-            if settings.auth_mode == "email_otp"
-            else "Authentication required. Please unlock with your access token."
-        )
+        raw_cookie = request.cookies.get(SESSION_COOKIE_NAME)
+        if is_token_idle_expired(raw_cookie):
+            detail = format_idle_expired_message()
+        else:
+            detail = (
+                "Please sign in with your registered email and passcode."
+                if settings.auth_mode == "email_otp"
+                else "Authentication required. Please unlock with your access token."
+            )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=detail,
         )
+    request.state.authenticated_session_valid = True
     return user
 
 

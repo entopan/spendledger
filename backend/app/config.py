@@ -48,6 +48,7 @@ class Settings(BaseSettings):
     auth_required: bool = False  # Set true in cloud hosting to fail closed if auth/email is unconfigured
     session_secret: str = ""  # HMAC signing secret for session cookies & OTP hashes
     session_max_age_days: int = 30
+    session_idle_timeout_seconds: int = 600  # Log out after 10 minutes of inactivity (0 disables)
     cookie_secure: str = "auto"  # "auto" | "true" | "false"
 
     # Encryption at rest for Plaid access_tokens in SQLite

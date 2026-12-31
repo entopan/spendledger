@@ -422,6 +422,15 @@ class PlaidLiveProvider(BankSyncProvider):
 
         merchant = str(tx.get("merchant_name") or tx.get("name") or "Unknown")
         raw_desc = str(tx.get("original_description") or tx.get("name") or merchant)
+        if payment_channel == "zelle" and merchant.strip().lower() in (
+            "zelle",
+            "zelle payment",
+            "zelle transfer",
+            "quickpay with zelle",
+        ):
+            richer = str(tx.get("name") or tx.get("original_description") or "").strip()
+            if richer and len(richer) > len(merchant.strip()):
+                merchant = richer
 
         suggested = _map_plaid_category(pfc_primary, pfc_detailed)
         confidence = _map_confidence(tx, payment_channel)

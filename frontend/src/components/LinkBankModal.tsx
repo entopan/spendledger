@@ -97,7 +97,7 @@ export function LinkBankModal({
     async (linkToken: string, quiet = false) => {
       if (!quiet) setCheckingPlaid(true);
       try {
-        const res = await api.completePlaidLink(linkToken);
+        const res = await api.completePlaidLink(linkToken, quiet);
         if (res.status === 'linked' && res.institution && res.sync) {
           setPlaidSession(null);
           onLinked({ institution: res.institution, sync: res.sync });

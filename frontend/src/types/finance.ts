@@ -42,6 +42,7 @@ export interface AuthStatus {
   username: string;
   user: AuthUser | null;
   console_otp_active?: boolean;
+  idle_timeout_seconds?: number;
 }
 
 export interface OtpRequestResponse {
@@ -271,6 +272,7 @@ export interface ReviewCard {
   next_plausible_category: CategoryBadge | null;
   remaining_candidates: number;
   same_merchant_count: number;
+  same_merchant_label?: string;
   default_apply_same_merchant: boolean;
   rejected_categories: CategoryBadge[];
 }

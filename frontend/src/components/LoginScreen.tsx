@@ -212,8 +212,17 @@ export function LoginScreen({
               <p className="auth-tip">
                 <ShieldCheck size={14} style={{ flexShrink: 0 }} />
                 <span>
-                  Registered emails only — we&apos;ll email you a one-time 6-digit passcode. Each
-                  account stays signed in for 30 days with its own private ledger.
+                  {(() => {
+                    const ttl = authStatus.idle_timeout_seconds ?? 600;
+                    if (ttl <= 0) {
+                      return "Registered emails only — we'll email you a one-time 6-digit passcode. Each account stays signed in for 30 days with its own private ledger.";
+                    }
+                    const label =
+                      ttl >= 60 && ttl % 60 === 0
+                        ? `${ttl / 60} ${ttl / 60 === 1 ? 'minute' : 'minutes'}`
+                        : `${ttl} ${ttl === 1 ? 'second' : 'seconds'}`;
+                    return `Registered emails only — we'll email you a one-time 6-digit passcode. For security, sessions automatically sign out after ${label} of inactivity.`;
+                  })()}
                 </span>
               </p>
             </form>
@@ -417,9 +426,21 @@ export function LoginScreen({
             <p className="auth-tip">
               <ShieldCheck size={14} style={{ flexShrink: 0 }} />
               <span>
-                {isTokenMode
-                  ? 'Enter your access token once — your device stays signed in for 30 days. Save in iCloud Keychain for Face ID autofill.'
-                  : 'Save in iCloud Keychain to unlock with Face ID on iPhone. Sessions stay signed in for 30 days.'}
+                {(() => {
+                  const ttl = authStatus.idle_timeout_seconds ?? 600;
+                  if (ttl <= 0) {
+                    return isTokenMode
+                      ? 'Enter your access token once — your device stays signed in for 30 days. Save in iCloud Keychain for Face ID autofill.'
+                      : 'Save in iCloud Keychain to unlock with Face ID on iPhone. Sessions stay signed in for 30 days.';
+                  }
+                  const label =
+                    ttl >= 60 && ttl % 60 === 0
+                      ? `${ttl / 60} ${ttl / 60 === 1 ? 'minute' : 'minutes'}`
+                      : `${ttl} ${ttl === 1 ? 'second' : 'seconds'}`;
+                  return isTokenMode
+                    ? `Save in iCloud Keychain for Face ID autofill. For security, sessions automatically sign out after ${label} of inactivity.`
+                    : `Save in iCloud Keychain to unlock with Face ID on iPhone. For security, sessions automatically sign out after ${label} of inactivity.`;
+                })()}
               </span>
             </p>
           </form>

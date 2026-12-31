@@ -40,6 +40,12 @@ class AuthStatusResponse(BaseModel):
     username: str = ""
     user: UserSummaryOut | None = None
     console_otp_active: bool = False
+    idle_timeout_seconds: int = 600
+
+
+class AuthTouchResponse(BaseModel):
+    ok: bool = True
+    idle_timeout_seconds: int = 600
 
 
 class AdminUserOut(BaseModel):
@@ -302,6 +308,7 @@ class ReviewCardOut(BaseModel):
     next_plausible_category: CategoryBadge | None
     remaining_candidates: int
     same_merchant_count: int = 1
+    same_merchant_label: str = ""
     default_apply_same_merchant: bool = True
     rejected_categories: list[CategoryBadge] = Field(default_factory=list)
 

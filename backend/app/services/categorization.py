@@ -32,9 +32,149 @@ AFFINITY_HINTS: list[tuple[tuple[str, ...], list[str]]] = [
 UserCategoryHistory = tuple[dict[str, dict[str, int]], dict[str, dict[str, int]]]
 
 
+_ZELLE_WORD_RE = re.compile(r"\bzelle\b", re.IGNORECASE)
+
+# Labeled confirmation/reference segments that appear either inline or at the end of Zelle descriptions,
+# e.g. "Conf# 9f8e7d6c5;", "Confirmation #ABC123", "Ref #PP012345678", "Trace# 881234", "ID# 12345".
+_ZELLE_LABELED_REF_RE = re.compile(
+    r"(?:^|[\s,;:\-\(]+)"
+    r"(?:"
+    r"(?:conf(?:irmation)?|ref(?:erence)?|trace|txn|tx)\s*(?:#|no\.?|num(?:ber)?|:)?\s*[#:]?\s*[A-Za-z0-9][A-Za-z0-9\-_]{2,}"
+    r"|"
+    r"id\s*(?:[#:]\s*[A-Za-z0-9][A-Za-z0-9\-_]{2,}|\s+(?=[A-Za-z0-9\-_]*\d)[A-Za-z0-9\-_]{4,})"
+    r")"
+    r"(?:[\s,;:\)\-]+|$)",
+    re.IGNORECASE,
+)
+
+# Trailing dates such as "on 08/19", "on 08/19/2026", "08/19", "2026-08-19".
+_ZELLE_TRAILING_DATE_RE = re.compile(
+    r"(?:[\s,\-]+(?:on\s+)?)?(?:\d{1,2}/\d{1,2}(?:/\d{2,4})?|\d{4}-\d{2}-\d{2})\s*$",
+    re.IGNORECASE,
+)
+
+# Trailing confirmation token attached directly onto the final word via -, *, or # (e.g. "DOE-21495820193", "DOE#9a8b7c").
+_ZELLE_ATTACHED_SUFFIX_RE = re.compile(r"(?<=[A-Za-z])([\-*#])([A-Za-z0-9]{4,})$")
+
+_ORDINAL_TOKEN_RE = re.compile(r"^\d+(?:st|nd|rd|th)$", re.IGNORECASE)
+
+_ZELLE_BOILERPLATE_TOKENS = frozenset({
+    "quickpay",
+    "with",
+    "zelle",
+    "payment",
+    "payments",
+    "transfer",
+    "send",
+    "sent",
+    "received",
+    "from",
+    "to",
+    "by",
+    "via",
+    "for",
+    "on",
+    "pay",
+    "money",
+    "p2p",
+    "instant",
+})
+
+# Unambiguous bank / Zelle network FI confirmation prefixes (even if the random suffix has 0 digits by chance).
+_ZELLE_BANK_CODE_PREFIXES = ("jpm", "wfct", "wfc", "ews", "pp0")
+
+
+def _has_non_boilerplate_zelle_content(text: str) -> bool:
+    """Ensure stripping a Zelle reference token never removes the only payee identifier."""
+    words = re.findall(r"[a-z0-9]+", text.lower())
+    return any(w not in _ZELLE_BOILERPLATE_TOKENS for w in words)
+
+
+def _is_zelle_reference_token(token: str) -> bool:
+    """Return True if a trailing Zelle token looks like a bank confirmation/reference ID rather than a payee name."""
+    raw = token.strip().strip(".,;:")
+    if not raw:
+        return False
+
+    if (raw.startswith("(") and raw.endswith(")")) or (raw.startswith("[") and raw.endswith("]")):
+        raw = raw[1:-1].strip()
+        if not raw:
+            return False
+
+    if raw[0] in ("#", "*"):
+        body = raw[1:]
+        return len(body) >= 3 and bool(re.fullmatch(r"[A-Za-z0-9\-_]+", body))
+
+    compact = re.sub(r"[\-_]", "", raw)
+    if not compact or not compact.isalnum():
+        return False
+
+    lower = compact.lower()
+    if _ORDINAL_TOKEN_RE.match(lower):
+        return False
+
+    if compact.isdigit():
+        return len(compact) >= 3
+
+    if any(ch.isdigit() for ch in compact) and len(compact) >= 4:
+        return True
+
+    if len(lower) >= 7 and lower.startswith(_ZELLE_BANK_CODE_PREFIXES):
+        return True
+
+    if compact.isalpha():
+        vowels = sum(1 for ch in lower if ch in "aeiouy")
+        if len(lower) >= 7 and vowels == 0:
+            return True
+        if len(lower) >= 9 and vowels <= 1:
+            return True
+
+    return False
+
+
+def clean_zelle_merchant_name(merchant_name: str | None) -> str:
+    """Strip bank-appended confirmation/reference strings from Zelle descriptions while preserving the payee."""
+    original = re.sub(r"\s+", " ", (merchant_name or "").strip())
+    if not original or not _ZELLE_WORD_RE.search(original):
+        return original
+
+    cleaned = original
+
+    without_labeled = re.sub(r"\s+", " ", _ZELLE_LABELED_REF_RE.sub(" ", cleaned)).strip(" -–—,:;/")
+    if without_labeled and _has_non_boilerplate_zelle_content(without_labeled):
+        cleaned = without_labeled
+
+    for _ in range(4):
+        prev = cleaned
+
+        candidate = _ZELLE_TRAILING_DATE_RE.sub("", cleaned).strip(" -–—,:;/")
+        if candidate != cleaned and candidate and _has_non_boilerplate_zelle_content(candidate):
+            cleaned = candidate
+
+        attached = _ZELLE_ATTACHED_SUFFIX_RE.search(cleaned)
+        if attached:
+            sep, suffix = attached.group(1), attached.group(2)
+            if sep in ("#", "*") or _is_zelle_reference_token(suffix):
+                candidate = cleaned[: attached.start()].strip(" -–—,:;/")
+                if candidate and _has_non_boilerplate_zelle_content(candidate):
+                    cleaned = candidate
+
+        parts = cleaned.split()
+        if len(parts) >= 2 and _is_zelle_reference_token(parts[-1]):
+            candidate = " ".join(parts[:-1]).strip(" -–—,:;/")
+            if candidate and _has_non_boilerplate_zelle_content(candidate):
+                cleaned = candidate
+
+        if cleaned == prev:
+            break
+
+    return re.sub(r"\s+", " ", cleaned).strip() or original
+
+
 def normalize_merchant_key(merchant_name: str | None) -> str:
-    """Normalize merchant names consistently for same-merchant matching and rules."""
-    return re.sub(r"\s+", " ", (merchant_name or "").strip().lower())
+    """Normalize merchant names consistently for same-merchant matching, rules, and recurring grouping."""
+    cleaned = clean_zelle_merchant_name(merchant_name)
+    return re.sub(r"\s+", " ", cleaned.strip().lower())
 
 
 def should_default_bulk_merchant(merchant_name: str | None, payment_channel: str | None) -> bool:
