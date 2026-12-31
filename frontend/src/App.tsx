@@ -22,10 +22,15 @@ import type {
   LinkBankResponse,
   PeriodKey,
   RecoverSwipeResponse,
+  ReviewPreferences,
   SummaryResponse,
   SwipeResponse,
   SyncResult,
 } from './types/finance';
+import {
+  DEFAULT_REVIEW_PREFERENCES,
+  resolveSwipeDateWindow,
+} from './utils/swipeDates';
 
 const AUTO_SYNC_STALE_MS = 5 * 60 * 1000;
 
@@ -43,6 +48,7 @@ export default function App() {
   const [institutions, setInstitutions] = useState<Institution[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [summary, setSummary] = useState<SummaryResponse | null>(null);
+  const [reviewPrefs, setReviewPrefs] = useState<ReviewPreferences>(DEFAULT_REVIEW_PREFERENCES);
   const [unverifiedCount, setUnverifiedCount] = useState(0);
   const [priceIncreaseCount, setPriceIncreaseCount] = useState(0);
   const [expiringPerksCount, setExpiringPerksCount] = useState(0);
@@ -67,6 +73,7 @@ export default function App() {
     setInstitutions([]);
     setCategories([]);
     setSummary(null);
+    setReviewPrefs(DEFAULT_REVIEW_PREFERENCES);
     setUnverifiedCount(0);
     setPriceIncreaseCount(0);
     setExpiringPerksCount(0);
@@ -139,18 +146,27 @@ export default function App() {
   }, [toast]);
 
   const loadCoreData = useCallback(async () => {
-    const [cfg, insts, cats, reviewMeta, recurringMeta, perksMeta] = await Promise.all([
+    const [cfg, insts, cats, prefs, recurringMeta, perksMeta] = await Promise.all([
       api.getConfigStatus(),
       api.getAccounts(),
       api.getCategories(),
-      api.getReviewQueue(99, 1),
+      api.getReviewPreferences().catch(() => DEFAULT_REVIEW_PREFERENCES),
       api.getRecurring().catch(() => null),
       api.getPerks().catch(() => null),
     ]);
+    const { startDate, endDate } = resolveSwipeDateWindow(prefs);
+    const reviewMeta = await api.getReviewQueue({
+      max_confidence: 99,
+      limit: 1,
+      start_date: startDate || undefined,
+      end_date: endDate || undefined,
+      hide_pending: prefs.swipe_hide_pending,
+    });
     setConfigStatus(cfg);
     setInstitutions(insts);
     setCategories(cats);
-    setUnverifiedCount(reviewMeta.total_unverified);
+    setReviewPrefs(prefs);
+    setUnverifiedCount(reviewMeta.badge_unverified);
     if (recurringMeta) {
       setPriceIncreaseCount(recurringMeta.price_increase_count);
     }
@@ -336,45 +352,78 @@ export default function App() {
     showToast(`Unlinked ${name}.`);
   };
 
-  const handleSwiped = (res: SwipeResponse) => {
-    setUnverifiedCount(res.remaining_unverified);
-    loadSummary();
-    api.getCategories().then(setCategories);
+  const handleUpdateReviewPrefs = useCallback(
+    (next: ReviewPreferences) => {
+      setReviewPrefs(next);
+      api
+        .updateReviewPreferences(next)
+        .then((saved) => setReviewPrefs(saved))
+        .catch((err) => {
+          showToast(err instanceof Error ? err.message : 'Failed to save swipe preferences.');
+        });
+    },
+    [showToast]
+  );
 
-    const bulkSuffix =
-      res.merchant_updated_count > 1
-        ? ` for all ${res.merchant_updated_count} "${res.transaction.merchant_name}" expenses`
-        : '';
+  const handleSwiped = useCallback(
+    (res: SwipeResponse) => {
+      setUnverifiedCount(res.badge_unverified);
+      if (res.direction !== 'down') {
+        void loadSummary();
+        api
+          .getCategories()
+          .then(setCategories)
+          .catch(() => {});
+      }
 
-    if (res.direction === 'right') {
-      showToast(`Confirmed "${res.assigned_category.name}"${bulkSuffix} (100% reliable)`);
-    } else if (res.direction === 'left') {
-      showToast(`Updated${bulkSuffix} to "${res.assigned_category.name}" (100% reliable)`);
-    } else {
-      const nextAlt = res.updated_card?.next_plausible_category?.name;
-      const pairLabel = nextAlt
-        ? `"${res.assigned_category.name}" or "${nextAlt}"`
-        : `"${res.assigned_category.name}"`;
-      showToast(
-        res.cycle_reset
-          ? `Cycled all categories — showing ${pairLabel}`
-          : `New options: ${pairLabel}`
-      );
-    }
-  };
+      const bulkSuffix =
+        res.merchant_updated_count > 1
+          ? ` for all ${res.merchant_updated_count} "${res.transaction.merchant_name}" expenses`
+          : !res.applied_to_same_merchant
+            ? ' (this expense only)'
+            : '';
 
-  const handleRecovered = (res: RecoverSwipeResponse) => {
-    setUnverifiedCount(res.remaining_unverified);
-    loadSummary();
-    api.getCategories().then(setCategories);
+      if (res.direction === 'right') {
+        showToast(`Confirmed "${res.assigned_category.name}"${bulkSuffix} (100% reliable)`);
+      } else if (res.direction === 'left') {
+        showToast(`Updated${bulkSuffix} to "${res.assigned_category.name}" (100% reliable)`);
+      } else {
+        const nextAlt = res.updated_card?.next_plausible_category?.name;
+        const pairLabel = nextAlt
+          ? `"${res.assigned_category.name}" or "${nextAlt}"`
+          : `"${res.assigned_category.name}"`;
+        showToast(
+          res.cycle_reset
+            ? `Cycled all categories — showing ${pairLabel}`
+            : `New options: ${pairLabel}`
+        );
+      }
+    },
+    [loadSummary, showToast]
+  );
 
-    const merchant = res.recovered_card?.transaction.merchant_name ?? 'last swipe';
-    if (res.restored_count > 1) {
-      showToast(`Recovered all ${res.restored_count} "${merchant}" expenses — ready to re-swipe`);
-    } else {
-      showToast(`Recovered "${merchant}" — ready to re-swipe`);
-    }
-  };
+  const handleRecovered = useCallback(
+    (res: RecoverSwipeResponse) => {
+      setUnverifiedCount(res.badge_unverified);
+      if (res.previous_direction !== 'down') {
+        void loadSummary();
+        api
+          .getCategories()
+          .then(setCategories)
+          .catch(() => {});
+      }
+
+      const merchant = res.recovered_card?.transaction.merchant_name ?? 'last swipe';
+      if (!res.matches_active_filter) {
+        showToast(`Recovered "${merchant}" (outside current Swipe filter)`);
+      } else if (res.restored_count > 1) {
+        showToast(`Recovered all ${res.restored_count} "${merchant}" expenses — ready to re-swipe`);
+      } else {
+        showToast(`Recovered "${merchant}" — ready to re-swipe`);
+      }
+    },
+    [loadSummary, showToast]
+  );
 
   const drillToCategory = (categoryId: string) => {
     setDrillAccountId('');
@@ -488,8 +537,12 @@ export default function App() {
           <ReviewPage
             institutions={institutions}
             refreshKey={refreshKey}
+            preferences={reviewPrefs}
+            onUpdatePreferences={handleUpdateReviewPrefs}
+            onBadgeCountChange={setUnverifiedCount}
             onSwiped={handleSwiped}
             onRecovered={handleRecovered}
+            onToast={showToast}
             onOpenLinkModal={openNewLinkModal}
           />
         )}

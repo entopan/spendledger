@@ -235,17 +235,51 @@ export interface TransactionListResponse {
   next_offset: number | null;
 }
 
+export type SwipeDatePreset =
+  | 'all'
+  | 'this_month'
+  | 'last_30_days'
+  | 'last_90_days'
+  | 'ytd'
+  | 'custom';
+
+export type SwipeSortBy = 'confidence' | 'date_desc' | 'amount_desc';
+
+export interface ReviewPreferences {
+  swipe_date_preset: SwipeDatePreset;
+  swipe_start_date: string | null;
+  swipe_end_date: string | null;
+  swipe_max_confidence: number;
+  swipe_sort_by: SwipeSortBy;
+  swipe_hide_pending: boolean;
+}
+
+export interface ReviewQueueParams {
+  max_confidence?: number;
+  limit?: number;
+  start_date?: string | null;
+  end_date?: string | null;
+  sort_by?: SwipeSortBy;
+  account_id?: string | null;
+  hide_pending?: boolean;
+  exclude_ids?: string[];
+}
+
 export interface ReviewCard {
   transaction: Transaction;
   current_category: CategoryBadge;
   next_plausible_category: CategoryBadge | null;
   remaining_candidates: number;
   same_merchant_count: number;
+  default_apply_same_merchant: boolean;
+  rejected_categories: CategoryBadge[];
 }
 
 export interface ReviewQueueResponse {
   items: ReviewCard[];
   total_unverified: number;
+  badge_unverified: number;
+  skipped_in_filter: number;
   can_recover: boolean;
   recoverable_count: number;
 }
@@ -258,7 +292,10 @@ export interface SwipeResponse {
   rejected_category_ids: string[];
   cycle_reset: boolean;
   remaining_unverified: number;
+  badge_unverified: number;
   merchant_updated_count: number;
+  affected_tx_ids: string[];
+  applied_to_same_merchant: boolean;
   can_recover: boolean;
   recoverable_count: number;
   updated_card?: ReviewCard | null;
@@ -266,9 +303,11 @@ export interface SwipeResponse {
 
 export interface RecoverSwipeResponse {
   recovered_card: ReviewCard | null;
+  matches_active_filter: boolean;
   restored_count: number;
   previous_direction: SwipeDirection;
   remaining_unverified: number;
+  badge_unverified: number;
   can_recover: boolean;
   recoverable_count: number;
 }

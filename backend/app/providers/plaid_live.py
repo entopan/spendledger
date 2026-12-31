@@ -11,13 +11,12 @@ from app.providers.base import (
     ProviderSyncBatch,
     ProviderTransaction,
 )
+from app.services.categorization import MULTI_PURPOSE_MERCHANTS
 
 PLAID_BASE_URLS = {
     "sandbox": "https://sandbox.plaid.com",
     "production": "https://production.plaid.com",
 }
-
-MULTI_PURPOSE_MERCHANTS = ("amazon", "amzn", "target", "walmart", "costco", "sam's club")
 
 
 class PlaidAPIError(RuntimeError):

@@ -274,17 +274,43 @@ class TransactionListResponse(BaseModel):
     next_offset: int | None = None
 
 
+SwipeDatePreset = Literal["all", "this_month", "last_30_days", "last_90_days", "ytd", "custom"]
+SwipeSortBy = Literal["confidence", "date_desc", "amount_desc"]
+
+
+class ReviewPreferencesOut(BaseModel):
+    swipe_date_preset: SwipeDatePreset = "all"
+    swipe_start_date: str | None = None
+    swipe_end_date: str | None = None
+    swipe_max_confidence: int = Field(default=99, ge=0, le=99)
+    swipe_sort_by: SwipeSortBy = "confidence"
+    swipe_hide_pending: bool = False
+
+
+class ReviewPreferencesUpdate(BaseModel):
+    swipe_date_preset: SwipeDatePreset | None = None
+    swipe_start_date: str | None = None
+    swipe_end_date: str | None = None
+    swipe_max_confidence: int | None = Field(default=None, ge=0, le=99)
+    swipe_sort_by: SwipeSortBy | None = None
+    swipe_hide_pending: bool | None = None
+
+
 class ReviewCardOut(BaseModel):
     transaction: TransactionOut
     current_category: CategoryBadge
     next_plausible_category: CategoryBadge | None
     remaining_candidates: int
     same_merchant_count: int = 1
+    default_apply_same_merchant: bool = True
+    rejected_categories: list[CategoryBadge] = Field(default_factory=list)
 
 
 class ReviewQueueResponse(BaseModel):
     items: list[ReviewCardOut]
     total_unverified: int
+    badge_unverified: int = 0
+    skipped_in_filter: int = 0
     can_recover: bool = False
     recoverable_count: int = 0
 
@@ -292,6 +318,13 @@ class ReviewQueueResponse(BaseModel):
 class SwipeRequest(BaseModel):
     direction: Literal["right", "left", "down"]
     presented_alternative_id: str | None = None
+    apply_to_same_merchant: bool = True
+    max_confidence: int = Field(default=99, ge=0, le=99)
+    start_date: str | None = None
+    end_date: str | None = None
+    account_id: str | None = None
+    hide_pending: bool = False
+    exclude_ids: list[str] = Field(default_factory=list)
 
 
 class SwipeResponse(BaseModel):
@@ -302,7 +335,10 @@ class SwipeResponse(BaseModel):
     rejected_category_ids: list[str]
     cycle_reset: bool = False
     remaining_unverified: int
+    badge_unverified: int = 0
     merchant_updated_count: int = 1
+    affected_tx_ids: list[str] = Field(default_factory=list)
+    applied_to_same_merchant: bool = True
     can_recover: bool = True
     recoverable_count: int = 1
     updated_card: ReviewCardOut | None = None
@@ -310,9 +346,11 @@ class SwipeResponse(BaseModel):
 
 class RecoverSwipeResponse(BaseModel):
     recovered_card: ReviewCardOut | None = None
+    matches_active_filter: bool = True
     restored_count: int
     previous_direction: Literal["right", "left", "down"]
     remaining_unverified: int
+    badge_unverified: int = 0
     can_recover: bool
     recoverable_count: int
 

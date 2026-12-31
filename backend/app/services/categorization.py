@@ -7,6 +7,9 @@ from app.models import CategoryBadge
 
 MAX_SWIPE_HISTORY = 50
 
+MULTI_PURPOSE_MERCHANTS = ("amazon", "amzn", "target", "walmart", "costco", "sam's club")
+AMBIGUOUS_PAYMENT_CHANNELS = ("zelle", "venmo", "check")
+
 # Plausible fallback affinity rankings based on bank category labels, payment channels, and merchant clues.
 AFFINITY_HINTS: list[tuple[tuple[str, ...], list[str]]] = [
     (("superstore", "costco", "target", "walmart"), ["Groceries", "Shopping", "Home", "Other"]),
@@ -21,10 +24,55 @@ AFFINITY_HINTS: list[tuple[tuple[str, ...], list[str]]] = [
     (("fitness", "gym", "entertainment", "tv_and_movies", "subscription"), ["Other", "Shopping", "Home", "Travel"]),
 ]
 
+UserCategoryHistory = tuple[dict[str, dict[str, int]], dict[str, dict[str, int]]]
+
 
 def normalize_merchant_key(merchant_name: str | None) -> str:
     """Normalize merchant names consistently for same-merchant matching and rules."""
     return re.sub(r"\s+", " ", (merchant_name or "").strip().lower())
+
+
+def should_default_bulk_merchant(merchant_name: str | None, payment_channel: str | None) -> bool:
+    """Return False for multi-purpose stores and P2P/check channels where one rule would misclassify."""
+    channel = (payment_channel or "").strip().lower()
+    if channel in AMBIGUOUS_PAYMENT_CHANNELS:
+        return False
+    merchant_key = normalize_merchant_key(merchant_name)
+    if not merchant_key:
+        return False
+    if any(token in merchant_key for token in MULTI_PURPOSE_MERCHANTS):
+        return False
+    return True
+
+
+def build_user_category_history(conn: sqlite3.Connection, user_id: str) -> UserCategoryHistory:
+    """Aggregate a user's 100%-confirmed expenses by merchant and bank category code for smarter ranking."""
+    rows = conn.execute(
+        """
+        SELECT merchant_name, bank_category_code, category_id
+        FROM transactions
+        WHERE user_id = ?
+          AND is_transfer = 0
+          AND is_income = 0
+          AND category_confidence = 100
+        """,
+        (user_id,),
+    ).fetchall()
+
+    by_merchant: dict[str, dict[str, int]] = {}
+    by_bank_code: dict[str, dict[str, int]] = {}
+    for r in rows:
+        cat_id = str(r["category_id"])
+        m_key = normalize_merchant_key(r["merchant_name"])
+        if m_key:
+            bucket = by_merchant.setdefault(m_key, {})
+            bucket[cat_id] = bucket.get(cat_id, 0) + 1
+        code = str(r["bank_category_code"] or "").strip().lower()
+        if code:
+            c_bucket = by_bank_code.setdefault(code, {})
+            c_bucket[cat_id] = c_bucket.get(cat_id, 0) + 1
+
+    return by_merchant, by_bank_code
 
 
 def parse_rejected_ids(raw_json: str | None) -> list[str]:
@@ -63,8 +111,9 @@ def rank_plausible_categories(
     tx_row: sqlite3.Row,
     all_categories: list[sqlite3.Row],
     excluded_ids: set[str],
+    history: UserCategoryHistory | None = None,
 ) -> list[CategoryBadge]:
-    """Rank remaining non-excluded categories from most plausible to least plausible."""
+    """Rank remaining non-excluded categories using confirmed user history first, then affinity hints."""
     candidates = [c for c in all_categories if c["id"] not in excluded_ids]
     if not candidates:
         return []
@@ -87,13 +136,28 @@ def rank_plausible_categories(
                 if lower not in priority_names:
                     priority_names.append(lower)
 
-    def sort_key(cat: sqlite3.Row) -> tuple[int, int, str]:
+    merchant_key = normalize_merchant_key(tx_row["merchant_name"])
+    bank_code = str(tx_row["bank_category_code"] or "").strip().lower()
+    merchant_counts = history[0].get(merchant_key, {}) if (history and merchant_key) else {}
+    code_counts = history[1].get(bank_code, {}) if (history and bank_code) else {}
+
+    def sort_key(cat: sqlite3.Row) -> tuple[int, int, int, int, str]:
+        cat_id = str(cat["id"])
         name_lower = str(cat["name"]).lower()
+        m_hits = merchant_counts.get(cat_id, 0)
+        c_hits = code_counts.get(cat_id, 0)
         try:
             affinity_idx = priority_names.index(name_lower)
         except ValueError:
             affinity_idx = len(priority_names) + 100
-        return (affinity_idx, int(cat["sort_order"]), name_lower)
+
+        if m_hits > 0:
+            return (0, -m_hits, affinity_idx, int(cat["sort_order"]), name_lower)
+        if c_hits > 0:
+            return (1, -c_hits, affinity_idx, int(cat["sort_order"]), name_lower)
+        if affinity_idx < len(priority_names):
+            return (2, affinity_idx, 0, int(cat["sort_order"]), name_lower)
+        return (3, 0, 0, int(cat["sort_order"]), name_lower)
 
     ranked = sorted(candidates, key=sort_key)
     return [CategoryBadge(id=c["id"], name=c["name"], color=c["color"]) for c in ranked]
@@ -102,11 +166,12 @@ def rank_plausible_categories(
 def get_next_plausible_category(
     tx_row: sqlite3.Row,
     all_categories: list[sqlite3.Row],
+    history: UserCategoryHistory | None = None,
 ) -> tuple[CategoryBadge | None, int]:
     """Return (next_plausible_category, count_of_other_unrejected_candidates)."""
     rejected = set(parse_rejected_ids(tx_row["rejected_category_ids"]))
     excluded = rejected | {str(tx_row["category_id"])}
-    ranked = rank_plausible_categories(tx_row, all_categories, excluded)
+    ranked = rank_plausible_categories(tx_row, all_categories, excluded, history=history)
     if not ranked:
         return None, 0
     return ranked[0], len(ranked)
@@ -198,19 +263,23 @@ def apply_swipe_decision(
     tx_id: str,
     direction: str,
     presented_alternative_id: str | None = None,
-) -> tuple[sqlite3.Row, CategoryBadge, list[str], bool, int]:
+    apply_to_same_merchant: bool = True,
+) -> tuple[sqlite3.Row, CategoryBadge, list[str], bool, int, list[str]]:
     """Apply Right / Left / Down swipe decision to a user's transaction in SQLite."""
     tx = conn.execute(
         "SELECT * FROM transactions WHERE id = ? AND user_id = ?", (tx_id, user_id)
     ).fetchone()
     if not tx:
         raise KeyError("Transaction not found.")
+    if bool(tx["is_transfer"]) or bool(tx["is_income"]):
+        raise ValueError("Transfers and income transactions cannot be swiped.")
 
     all_cats = conn.execute(
         "SELECT id, name, color, sort_order FROM categories WHERE user_id = ? ORDER BY sort_order ASC, name ASC",
         (user_id,),
     ).fetchall()
     cat_by_id = {c["id"]: c for c in all_cats}
+    history = build_user_category_history(conn, user_id)
 
     current_cat_id = str(tx["category_id"])
     rejected = parse_rejected_ids(tx["rejected_category_ids"])
@@ -224,7 +293,7 @@ def apply_swipe_decision(
         alt_row = cat_by_id[presented_alternative_id]
         alt_badge = CategoryBadge(id=alt_row["id"], name=alt_row["name"], color=alt_row["color"])
     else:
-        alt_badge, _ = get_next_plausible_category(tx, all_cats)
+        alt_badge, _ = get_next_plausible_category(tx, all_cats, history=history)
 
     if direction in ("right", "left"):
         if direction == "right":
@@ -239,11 +308,18 @@ def apply_swipe_decision(
             chosen_badge = alt_badge
             cleaned_rejected = [cid for cid in rejected if cid != chosen_badge.id]
 
-        siblings = _find_unverified_same_merchant_siblings(conn, user_id, tx_id, merchant_key)
+        siblings = (
+            _find_unverified_same_merchant_siblings(conn, user_id, tx_id, merchant_key)
+            if apply_to_same_merchant
+            else []
+        )
         snapshots = [_snapshot_tx(tx)] + [_snapshot_tx(s) for s in siblings]
+        affected_ids = [str(snap["id"]) for snap in snapshots]
 
         prev_rule_cat: str | None = None
-        if merchant_key:
+        recorded_merchant_key = ""
+        if apply_to_same_merchant and merchant_key:
+            recorded_merchant_key = merchant_key
             rule_row = conn.execute(
                 "SELECT category_id FROM merchant_rules WHERE user_id = ? AND merchant_key = ?",
                 (user_id, merchant_key),
@@ -262,7 +338,7 @@ def apply_swipe_decision(
             (chosen_badge.id, json.dumps(cleaned_rejected), now_iso, tx_id, user_id),
         )
 
-        # Propagate 100% confidence & chosen category to all unverified same-merchant transactions for this user.
+        # Propagate 100% confidence & chosen category to unverified same-merchant siblings when opted in.
         for sibling in siblings:
             conn.execute(
                 """
@@ -274,8 +350,8 @@ def apply_swipe_decision(
                 (chosen_badge.id, now_iso, sibling["id"], user_id),
             )
 
-        # Persist per-user merchant rule so future synced transactions arrive at 100% confidence.
-        if merchant_key:
+        # Persist per-user merchant rule when opted in so future synced transactions arrive at 100%.
+        if apply_to_same_merchant and merchant_key:
             conn.execute(
                 """
                 INSERT INTO merchant_rules (user_id, merchant_key, category_id, updated_at)
@@ -292,7 +368,7 @@ def apply_swipe_decision(
             user_id=user_id,
             tx_id=tx_id,
             direction=direction,
-            merchant_key=merchant_key,
+            merchant_key=recorded_merchant_key,
             snapshots=snapshots,
             previous_rule_category_id=prev_rule_cat,
             now_iso=now_iso,
@@ -306,6 +382,7 @@ def apply_swipe_decision(
             cleaned_rejected,
             False,
             len(snapshots),
+            affected_ids,
         )
 
     if direction == "down":
@@ -317,13 +394,15 @@ def apply_swipe_decision(
         if alt_badge and alt_badge.id not in new_rejected:
             new_rejected.append(alt_badge.id)
 
-        remaining = rank_plausible_categories(tx, all_cats, set(new_rejected))
+        remaining = rank_plausible_categories(tx, all_cats, set(new_rejected), history=history)
         if remaining:
             next_assigned = remaining[0]
         else:
             cycle_reset = True
             new_rejected = []
-            fallback_ranked = rank_plausible_categories(tx, all_cats, {current_cat_id})
+            fallback_ranked = rank_plausible_categories(
+                tx, all_cats, {current_cat_id}, history=history
+            )
             if fallback_ranked:
                 next_assigned = fallback_ranked[0]
             else:
@@ -360,6 +439,7 @@ def apply_swipe_decision(
             new_rejected,
             cycle_reset,
             1,
+            [tx_id],
         )
 
     raise ValueError(f"Unsupported swipe direction: {direction}")

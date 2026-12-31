@@ -218,6 +218,18 @@ CREATE TABLE IF NOT EXISTS perk_usage_overrides (
     FOREIGN KEY (perk_id) REFERENCES card_perks(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS user_preferences (
+    user_id TEXT PRIMARY KEY,
+    swipe_date_preset TEXT NOT NULL DEFAULT 'all',
+    swipe_start_date TEXT,
+    swipe_end_date TEXT,
+    swipe_max_confidence INTEGER NOT NULL DEFAULT 99,
+    swipe_sort_by TEXT NOT NULL DEFAULT 'confidence',
+    swipe_hide_pending INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
 CREATE INDEX IF NOT EXISTS idx_otp_email_created ON email_passcodes(email, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_inst_user ON institutions(user_id);
 CREATE INDEX IF NOT EXISTS idx_pending_user ON pending_link_sessions(user_id, created_at DESC);
@@ -227,6 +239,7 @@ CREATE INDEX IF NOT EXISTS idx_tx_user_date ON transactions(user_id, date DESC);
 CREATE INDEX IF NOT EXISTS idx_tx_account ON transactions(account_id);
 CREATE INDEX IF NOT EXISTS idx_tx_category ON transactions(category_id);
 CREATE INDEX IF NOT EXISTS idx_tx_user_confidence ON transactions(user_id, category_confidence);
+CREATE INDEX IF NOT EXISTS idx_tx_user_conf_date ON transactions(user_id, category_confidence, date DESC);
 CREATE INDEX IF NOT EXISTS idx_tx_user_income ON transactions(user_id, is_income, date DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_tx_unique_transfer_pair
     ON transactions(user_id, transfer_pair_id)

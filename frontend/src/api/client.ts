@@ -19,6 +19,8 @@ import type {
   ReconcileTransfersResult,
   RecoverSwipeResponse,
   RecurringSummaryResponse,
+  ReviewPreferences,
+  ReviewQueueParams,
   ReviewQueueResponse,
   SameMerchantCount,
   SummaryResponse,
@@ -210,28 +212,79 @@ export const api = {
     return request<TransactionListResponse>(`/api/transactions?${params.toString()}`);
   },
 
-  getReviewQueue: (maxConfidence = 99, limit = 30) =>
-    request<ReviewQueueResponse>(
-      `/api/transactions/review-queue?max_confidence=${maxConfidence}&limit=${limit}`
-    ),
+  getReviewPreferences: () =>
+    request<ReviewPreferences>('/api/transactions/review-preferences'),
+
+  updateReviewPreferences: (payload: Partial<ReviewPreferences>) =>
+    request<ReviewPreferences>('/api/transactions/review-preferences', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  getReviewQueue: (filters: ReviewQueueParams = {}) => {
+    const params = new URLSearchParams();
+    params.set('max_confidence', String(filters.max_confidence ?? 99));
+    params.set('limit', String(filters.limit ?? 30));
+    if (filters.start_date) params.set('start_date', filters.start_date);
+    if (filters.end_date) params.set('end_date', filters.end_date);
+    if (filters.sort_by) params.set('sort_by', filters.sort_by);
+    if (filters.account_id) params.set('account_id', filters.account_id);
+    if (filters.hide_pending) params.set('hide_pending', 'true');
+    if (filters.exclude_ids && filters.exclude_ids.length > 0) {
+      params.set('exclude_ids', filters.exclude_ids.join(','));
+    }
+    return request<ReviewQueueResponse>(
+      `/api/transactions/review-queue?${params.toString()}`
+    );
+  },
 
   swipeTransaction: (
     txId: string,
-    direction: SwipeDirection,
-    presented_alternative_id?: string | null
+    payload: {
+      direction: SwipeDirection;
+      presented_alternative_id?: string | null;
+      apply_to_same_merchant?: boolean;
+      max_confidence?: number;
+      start_date?: string | null;
+      end_date?: string | null;
+      account_id?: string | null;
+      hide_pending?: boolean;
+      exclude_ids?: string[];
+    }
   ) =>
     request<SwipeResponse>(`/api/transactions/${txId}/swipe`, {
       method: 'POST',
       body: JSON.stringify({
-        direction,
-        presented_alternative_id: presented_alternative_id ?? null,
+        direction: payload.direction,
+        presented_alternative_id: payload.presented_alternative_id ?? null,
+        apply_to_same_merchant: payload.apply_to_same_merchant ?? true,
+        max_confidence: payload.max_confidence ?? 99,
+        start_date: payload.start_date || null,
+        end_date: payload.end_date || null,
+        account_id: payload.account_id || null,
+        hide_pending: payload.hide_pending ?? false,
+        exclude_ids: payload.exclude_ids ?? [],
       }),
     }),
 
-  recoverLastSwipe: () =>
-    request<RecoverSwipeResponse>('/api/transactions/swipe/recover', {
-      method: 'POST',
-    }),
+  recoverLastSwipe: (filters: Omit<ReviewQueueParams, 'limit' | 'sort_by'> = {}) => {
+    const params = new URLSearchParams();
+    if (filters.max_confidence !== undefined) {
+      params.set('max_confidence', String(filters.max_confidence));
+    }
+    if (filters.start_date) params.set('start_date', filters.start_date);
+    if (filters.end_date) params.set('end_date', filters.end_date);
+    if (filters.account_id) params.set('account_id', filters.account_id);
+    if (filters.hide_pending) params.set('hide_pending', 'true');
+    if (filters.exclude_ids && filters.exclude_ids.length > 0) {
+      params.set('exclude_ids', filters.exclude_ids.join(','));
+    }
+    const qs = params.toString();
+    return request<RecoverSwipeResponse>(
+      `/api/transactions/swipe/recover${qs ? `?${qs}` : ''}`,
+      { method: 'POST' }
+    );
+  },
 
   updateTransaction: (
     txId: string,
