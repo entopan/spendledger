@@ -2877,4 +2877,255 @@ def test_csr_preset_and_whole_cycle_perks_breakdown(client: TestClient):
     assert bilt["cycle_summary"] == "Calendar Year (Jan–Dec)"
 
 
+def test_swipe_preferences_date_range_sort_account_pending_and_skip(client: TestClient):
+    link_res = client.post(
+        "/api/accounts/link",
+        json={
+            "provider_institution_id": "mock_atlas_bank",
+            "selected_account_ids": ["mock_acc_atlas_checking", "mock_acc_atlas_card"],
+        },
+    )
+    assert link_res.status_code == 201
 
+    # 1. Review preferences default cleanly and persist updates + validate dates
+    pref_get = client.get("/api/transactions/review-preferences")
+    assert pref_get.status_code == 200
+    assert pref_get.json() == {
+        "swipe_date_preset": "all",
+        "swipe_start_date": None,
+        "swipe_end_date": None,
+        "swipe_max_confidence": 99,
+        "swipe_sort_by": "confidence",
+        "swipe_hide_pending": False,
+    }
+
+    bad_pref = client.put(
+        "/api/transactions/review-preferences",
+        json={"swipe_date_preset": "custom", "swipe_start_date": "not-a-date"},
+    )
+    assert bad_pref.status_code == 400
+
+    pref_put = client.put(
+        "/api/transactions/review-preferences",
+        json={
+            "swipe_date_preset": "custom",
+            "swipe_start_date": "2026-01-15",
+            "swipe_end_date": "2026-12-31",
+            "swipe_max_confidence": 59,
+            "swipe_sort_by": "date_desc",
+            "swipe_hide_pending": True,
+        },
+    )
+    assert pref_put.status_code == 200
+    assert pref_put.json()["swipe_start_date"] == "2026-01-15"
+    assert pref_put.json()["swipe_sort_by"] == "date_desc"
+    assert pref_put.json()["swipe_hide_pending"] is True
+
+    # Reload confirms persistence
+    assert client.get("/api/transactions/review-preferences").json() == pref_put.json()
+
+    # 2. Fetch full unfiltered queue to determine concrete date cutoff & accounts
+    full_queue = client.get("/api/transactions/review-queue?limit=100").json()
+    all_items = full_queue["items"]
+    assert len(all_items) >= 8
+    assert full_queue["badge_unverified"] == full_queue["total_unverified"]
+
+    # Sort newest first and pick a mid-point start_date that excludes older items
+    by_date_res = client.get("/api/transactions/review-queue?limit=100&sort_by=date_desc")
+    assert by_date_res.status_code == 200
+    by_date_items = by_date_res.json()["items"]
+    dates = [c["transaction"]["date"] for c in by_date_items]
+    assert dates == sorted(dates, reverse=True)
+
+    # Sort largest amount first
+    by_amt_res = client.get("/api/transactions/review-queue?limit=100&sort_by=amount_desc")
+    assert by_amt_res.status_code == 200
+    amounts = [abs(c["transaction"]["amount"]) for c in by_amt_res.json()["items"]]
+    assert amounts == sorted(amounts, reverse=True)
+
+    # Date range filter scopes both items and badge_unverified
+    unique_dates = sorted(set(dates))
+    assert len(unique_dates) >= 3
+    cutoff = unique_dates[len(unique_dates) // 2]
+    ranged = client.get(f"/api/transactions/review-queue?limit=100&start_date={cutoff}").json()
+    assert ranged["total_unverified"] < full_queue["total_unverified"]
+    assert ranged["badge_unverified"] == ranged["total_unverified"]
+    assert all(c["transaction"]["date"] >= cutoff for c in ranged["items"])
+
+    # Account filter scopes total_unverified without changing date-scoped badge_unverified
+    first_acc_id = ranged["items"][0]["transaction"]["account_id"]
+    acc_filtered = client.get(
+        f"/api/transactions/review-queue?limit=100&start_date={cutoff}&account_id={first_acc_id}"
+    ).json()
+    assert all(c["transaction"]["account_id"] == first_acc_id for c in acc_filtered["items"])
+    assert acc_filtered["badge_unverified"] == ranged["badge_unverified"]
+
+    # Hide pending filter excludes pending rows
+    existing_pending = sum(1 for c in ranged["items"] if c["transaction"]["is_pending"])
+    non_pending_target = next(c for c in ranged["items"] if not c["transaction"]["is_pending"])
+    with get_db() as conn:
+        conn.execute(
+            "UPDATE transactions SET is_pending = 1 WHERE id = ?",
+            (non_pending_target["transaction"]["id"],),
+        )
+
+    no_pending = client.get(
+        f"/api/transactions/review-queue?limit=100&start_date={cutoff}&hide_pending=true"
+    ).json()
+    assert all(not c["transaction"]["is_pending"] for c in no_pending["items"])
+    assert no_pending["total_unverified"] == ranged["total_unverified"] - (existing_pending + 1)
+    assert no_pending["badge_unverified"] == no_pending["total_unverified"]
+
+    # Skip (exclude_ids) excludes skipped cards and reports skipped_in_filter
+    skip_id = no_pending["items"][0]["transaction"]["id"]
+    after_skip = client.get(
+        f"/api/transactions/review-queue?limit=100&start_date={cutoff}&hide_pending=true&exclude_ids={skip_id}"
+    ).json()
+    assert all(c["transaction"]["id"] != skip_id for c in after_skip["items"])
+    assert after_skip["skipped_in_filter"] == 1
+    assert after_skip["total_unverified"] == no_pending["total_unverified"] - 1
+    assert after_skip["badge_unverified"] == no_pending["badge_unverified"]
+
+    # Swipe Down under low-confidence + start_date keeps remaining_unverified scoped and lists rejected_categories
+    low_q = client.get(
+        f"/api/transactions/review-queue?limit=100&max_confidence=59&start_date={cutoff}"
+    ).json()
+    if low_q["items"]:
+        target_low = low_q["items"][0]
+        down_res = client.post(
+            f"/api/transactions/{target_low['transaction']['id']}/swipe",
+            json={
+                "direction": "down",
+                "presented_alternative_id": target_low["next_plausible_category"]["id"],
+                "max_confidence": 59,
+                "start_date": cutoff,
+            },
+        )
+        assert down_res.status_code == 200
+        down_body = down_res.json()
+        assert down_body["remaining_unverified"] == low_q["total_unverified"]
+        assert down_body["badge_unverified"] == ranged["badge_unverified"]
+        assert len(down_body["updated_card"]["rejected_categories"]) == 2
+
+    # Recovering an older transaction outside start_date sets matches_active_filter=False
+    oldest_card = by_date_items[-1]
+    assert oldest_card["transaction"]["date"] < cutoff
+    swipe_old = client.post(
+        f"/api/transactions/{oldest_card['transaction']['id']}/swipe",
+        json={
+            "direction": "right",
+            "apply_to_same_merchant": False,
+            "start_date": cutoff,
+        },
+    )
+    assert swipe_old.status_code == 200
+    rec_old = client.post(f"/api/transactions/swipe/recover?start_date={cutoff}")
+    assert rec_old.status_code == 200
+    assert rec_old.json()["recovered_card"]["transaction"]["id"] == oldest_card["transaction"]["id"]
+    assert rec_old.json()["matches_active_filter"] is False
+
+
+def test_swipe_opt_out_same_merchant_multi_purpose_defaults_history_ranking_and_guard(
+    client: TestClient,
+):
+    link_res = client.post(
+        "/api/accounts/link",
+        json={
+            "provider_institution_id": "mock_atlas_bank",
+            "selected_account_ids": ["mock_acc_atlas_checking", "mock_acc_atlas_card"],
+        },
+    )
+    assert link_res.status_code == 201
+
+    queue = client.get("/api/transactions/review-queue?limit=100").json()["items"]
+
+    # Multi-purpose (Amazon/Target/Walmart/Costco) & P2P/check default to single-expense (False)
+    for card in queue:
+        m_low = card["transaction"]["merchant_name"].lower()
+        ch = card["transaction"]["payment_channel"].lower()
+        if ch in ("zelle", "venmo", "check") or any(
+            tok in m_low for tok in ("amazon", "amzn", "target", "walmart", "costco", "sam's club")
+        ):
+            assert card["default_apply_same_merchant"] is False
+        else:
+            assert card["default_apply_same_merchant"] is True
+
+    # Find a merchant with >= 2 unverified items and swipe with apply_to_same_merchant=False
+    multi_card = next(c for c in queue if c["same_merchant_count"] >= 2)
+    tx_id = multi_card["transaction"]["id"]
+    merchant = multi_card["transaction"]["merchant_name"]
+    total_before = multi_card["same_merchant_count"]
+
+    single_swipe = client.post(
+        f"/api/transactions/{tx_id}/swipe",
+        json={
+            "direction": "right",
+            "apply_to_same_merchant": False,
+        },
+    )
+    assert single_swipe.status_code == 200
+    body = single_swipe.json()
+    assert body["merchant_updated_count"] == 1
+    assert body["affected_tx_ids"] == [tx_id]
+    assert body["applied_to_same_merchant"] is False
+
+    # Siblings remain unverified and no merchant_rules row was saved
+    same_merchant_txs = [
+        t
+        for t in client.get("/api/transactions?limit=500").json()["items"]
+        if t["merchant_name"].strip().lower() == merchant.strip().lower()
+    ]
+    confirmed = [t for t in same_merchant_txs if t["category_confidence"] == 100]
+    unconfirmed = [t for t in same_merchant_txs if t["category_confidence"] < 100]
+    assert len(confirmed) == 1
+    assert len(unconfirmed) == total_before - 1
+
+    with get_db() as conn:
+        rule = conn.execute(
+            "SELECT * FROM merchant_rules WHERE merchant_key = ?",
+            (merchant.strip().lower(),),
+        ).fetchone()
+        assert rule is None
+
+    # Recover restores just that 1 transaction cleanly
+    rec = client.post("/api/transactions/swipe/recover")
+    assert rec.status_code == 200
+    assert rec.json()["restored_count"] == 1
+
+    # History-weighted ranking surfaces a custom user category first for the same merchant
+    custom_cat_res = client.post(
+        "/api/categories",
+        json={"name": "Pets & Vet", "color": "#EC4899"},
+    )
+    assert custom_cat_res.status_code == 201
+    custom_cat_id = custom_cat_res.json()["id"]
+
+    # Confirm one sibling of `merchant` manually into custom category (without creating a rule)
+    sibling_id = unconfirmed[0]["id"]
+    patch_res = client.patch(
+        f"/api/transactions/{sibling_id}",
+        json={"category_id": custom_cat_id, "apply_category_to_same_merchant": False},
+    )
+    assert patch_res.status_code == 200
+
+    # Refresh queue -> for the remaining unverified tx of `merchant`, custom category is now next_plausible!
+    refreshed_queue = client.get("/api/transactions/review-queue?limit=100").json()["items"]
+    matching_card = next(c for c in refreshed_queue if c["transaction"]["id"] == tx_id)
+    assert matching_card["next_plausible_category"]["id"] == custom_cat_id
+
+    # Guard: swiping a transfer or income transaction returns HTTP 400
+    with get_db() as conn:
+        income_tx = conn.execute(
+            "SELECT id FROM transactions WHERE is_income = 1 LIMIT 1"
+        ).fetchone()
+        if income_tx is None:
+            conn.execute("UPDATE transactions SET is_income = 1 WHERE id = ?", (tx_id,))
+            blocked_id = tx_id
+        else:
+            blocked_id = str(income_tx["id"])
+
+    blocked_res = client.post(
+        f"/api/transactions/{blocked_id}/swipe",
+        json={"direction": "right"},
+    )
+    assert blocked_res.status_code == 400

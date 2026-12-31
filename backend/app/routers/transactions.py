@@ -10,10 +10,13 @@ from app.models import (
     ReconcileTransfersResponse,
     RecoverSwipeResponse,
     ReviewCardOut,
+    ReviewPreferencesOut,
+    ReviewPreferencesUpdate,
     ReviewQueueResponse,
     SameMerchantCountOut,
     SwipeRequest,
     SwipeResponse,
+    SwipeSortBy,
     TransactionListResponse,
     TransactionOut,
     TransactionUpdate,
@@ -22,12 +25,15 @@ from app.models import (
 )
 from app.security import CurrentUser, get_current_user
 from app.services.categorization import (
+    UserCategoryHistory,
     apply_swipe_decision,
+    build_user_category_history,
     get_next_plausible_category,
     get_swipe_history_count,
     normalize_merchant_key,
     parse_rejected_ids,
     recover_last_swipe,
+    should_default_bulk_merchant,
 )
 from app.services.income import (
     get_income_source_label,
@@ -121,6 +127,141 @@ def _row_to_tx(r) -> TransactionOut:
     )
 
 
+def _validate_iso_date(value: str | None, field_name: str) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    try:
+        datetime.strptime(cleaned, "%Y-%m-%d")
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400, detail=f"Invalid {field_name}; expected YYYY-MM-DD."
+        ) from exc
+    return cleaned
+
+
+def _parse_exclude_ids(raw: str | list[str] | None) -> list[str]:
+    if not raw:
+        return []
+    parts = raw.split(",") if isinstance(raw, str) else raw
+    seen: set[str] = set()
+    cleaned: list[str] = []
+    for item in parts:
+        val = str(item).strip()
+        if val and val not in seen:
+            seen.add(val)
+            cleaned.append(val)
+            if len(cleaned) >= 500:
+                break
+    return cleaned
+
+
+def _build_review_where(
+    *,
+    user_id: str,
+    max_confidence: int,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    account_id: str | None = None,
+    hide_pending: bool = False,
+    exclude_ids: list[str] | None = None,
+    alias: str = "t",
+) -> tuple[str, list[object]]:
+    prefix = f"{alias}." if alias else ""
+    clauses = [
+        f"{prefix}user_id = ?",
+        f"{prefix}is_transfer = 0",
+        f"{prefix}is_income = 0",
+        f"{prefix}category_confidence <= ?",
+    ]
+    params: list[object] = [user_id, max_confidence]
+
+    if start_date:
+        clauses.append(f"{prefix}date >= ?")
+        params.append(start_date)
+    if end_date:
+        clauses.append(f"{prefix}date <= ?")
+        params.append(end_date)
+    if account_id:
+        clauses.append(f"{prefix}account_id = ?")
+        params.append(account_id)
+    if hide_pending:
+        clauses.append(f"{prefix}is_pending = 0")
+    if exclude_ids:
+        placeholders = ",".join("?" for _ in exclude_ids)
+        clauses.append(f"{prefix}id NOT IN ({placeholders})")
+        params.extend(exclude_ids)
+
+    return " AND ".join(clauses), params
+
+
+def _count_badge_unverified(
+    conn,
+    *,
+    user_id: str,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    hide_pending: bool = False,
+) -> int:
+    where_sql, params = _build_review_where(
+        user_id=user_id,
+        max_confidence=99,
+        start_date=start_date,
+        end_date=end_date,
+        account_id=None,
+        hide_pending=hide_pending,
+        exclude_ids=None,
+        alias="",
+    )
+    row = conn.execute(
+        f"SELECT COUNT(*) AS cnt FROM transactions WHERE {where_sql}",
+        params,
+    ).fetchone()
+    return int(row["cnt"]) if row else 0
+
+
+def _review_order_by(sort_by: SwipeSortBy) -> str:
+    # Keep actively swiped-down cards at the top until confirmed or skipped.
+    pinned_prefix = (
+        "CASE WHEN t.last_reviewed_at IS NOT NULL THEN 0 ELSE 1 END ASC, "
+        "t.last_reviewed_at DESC"
+    )
+    if sort_by == "date_desc":
+        return f"{pinned_prefix}, t.date DESC, t.category_confidence ASC, t.id DESC"
+    if sort_by == "amount_desc":
+        return f"{pinned_prefix}, ABS(t.amount) DESC, t.date DESC, t.category_confidence ASC"
+    return f"{pinned_prefix}, t.category_confidence ASC, t.date DESC"
+
+
+def _tx_matches_review_filter(
+    row,
+    *,
+    max_confidence: int,
+    start_date: str | None,
+    end_date: str | None,
+    account_id: str | None,
+    hide_pending: bool,
+) -> bool:
+    if row is None:
+        return False
+    if bool(row["is_transfer"]) or bool(row["is_income"]):
+        return False
+    if int(row["category_confidence"]) > max_confidence:
+        return False
+    tx_date = str(row["date"])
+    if start_date and tx_date < start_date:
+        return False
+    if end_date and tx_date > end_date:
+        return False
+    if account_id and str(row["account_id"]) != account_id:
+        return False
+    if hide_pending and bool(row["is_pending"]):
+        return False
+    return True
+
+
 def _count_unverified_by_merchant(conn, user_id: str) -> dict[str, int]:
     rows = conn.execute(
         """
@@ -138,32 +279,181 @@ def _count_unverified_by_merchant(conn, user_id: str) -> dict[str, int]:
     return counts
 
 
-def _build_review_card(row, all_cats, merchant_counts: dict[str, int]) -> ReviewCardOut:
+def _build_review_card(
+    row,
+    all_cats,
+    merchant_counts: dict[str, int],
+    history: UserCategoryHistory | None = None,
+) -> ReviewCardOut:
     tx_out = _row_to_tx(row)
     current_badge = CategoryBadge(
         id=tx_out.category_id,
         name=tx_out.category_name,
         color=tx_out.category_color,
     )
-    next_badge, remaining_candidates = get_next_plausible_category(row, all_cats)
+    next_badge, remaining_candidates = get_next_plausible_category(row, all_cats, history=history)
     m_key = normalize_merchant_key(tx_out.merchant_name)
     same_merchant_count = merchant_counts.get(m_key, 1) if m_key else 1
+    cat_by_id = {str(c["id"]): c for c in all_cats}
+    rejected_badges = [
+        CategoryBadge(
+            id=str(cat_by_id[cid]["id"]),
+            name=str(cat_by_id[cid]["name"]),
+            color=str(cat_by_id[cid]["color"]),
+        )
+        for cid in tx_out.rejected_category_ids
+        if cid in cat_by_id
+    ]
     return ReviewCardOut(
         transaction=tx_out,
         current_category=current_badge,
         next_plausible_category=next_badge,
         remaining_candidates=remaining_candidates,
         same_merchant_count=max(1, same_merchant_count),
+        default_apply_same_merchant=should_default_bulk_merchant(
+            tx_out.merchant_name, tx_out.payment_channel
+        ),
+        rejected_categories=rejected_badges,
     )
+
+
+def _load_review_preferences(conn, user_id: str) -> ReviewPreferencesOut:
+    row = conn.execute(
+        """
+        SELECT
+            swipe_date_preset,
+            swipe_start_date,
+            swipe_end_date,
+            swipe_max_confidence,
+            swipe_sort_by,
+            swipe_hide_pending
+        FROM user_preferences
+        WHERE user_id = ?
+        """,
+        (user_id,),
+    ).fetchone()
+    if not row:
+        return ReviewPreferencesOut()
+    preset = str(row["swipe_date_preset"] or "all")
+    if preset not in ("all", "this_month", "last_30_days", "last_90_days", "ytd", "custom"):
+        preset = "all"
+    sort_by = str(row["swipe_sort_by"] or "confidence")
+    if sort_by not in ("confidence", "date_desc", "amount_desc"):
+        sort_by = "confidence"
+    max_conf = max(0, min(99, int(row["swipe_max_confidence"])))
+    return ReviewPreferencesOut(
+        swipe_date_preset=preset,  # type: ignore[arg-type]
+        swipe_start_date=row["swipe_start_date"] or None,
+        swipe_end_date=row["swipe_end_date"] or None,
+        swipe_max_confidence=max_conf,
+        swipe_sort_by=sort_by,  # type: ignore[arg-type]
+        swipe_hide_pending=bool(row["swipe_hide_pending"]),
+    )
+
+
+@router.get("/review-preferences", response_model=ReviewPreferencesOut)
+def get_review_preferences(current_user: CurrentUser = Depends(get_current_user)):
+    """Return this user's persisted Swipe review preferences."""
+    with get_db() as conn:
+        return _load_review_preferences(conn, current_user.id)
+
+
+@router.put("/review-preferences", response_model=ReviewPreferencesOut)
+def update_review_preferences(
+    payload: ReviewPreferencesUpdate,
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    """Persist this user's Swipe date range, confidence filter, sort order, and pending preference."""
+    with get_db() as conn:
+        current = _load_review_preferences(conn, current_user.id)
+        fields = payload.model_fields_set
+
+        preset = (
+            payload.swipe_date_preset
+            if ("swipe_date_preset" in fields and payload.swipe_date_preset is not None)
+            else current.swipe_date_preset
+        )
+        start_date = (
+            _validate_iso_date(payload.swipe_start_date, "swipe_start_date")
+            if "swipe_start_date" in fields
+            else current.swipe_start_date
+        )
+        end_date = (
+            _validate_iso_date(payload.swipe_end_date, "swipe_end_date")
+            if "swipe_end_date" in fields
+            else current.swipe_end_date
+        )
+        max_conf = (
+            int(payload.swipe_max_confidence)
+            if ("swipe_max_confidence" in fields and payload.swipe_max_confidence is not None)
+            else current.swipe_max_confidence
+        )
+        sort_by = (
+            payload.swipe_sort_by
+            if ("swipe_sort_by" in fields and payload.swipe_sort_by is not None)
+            else current.swipe_sort_by
+        )
+        hide_pending = (
+            bool(payload.swipe_hide_pending)
+            if ("swipe_hide_pending" in fields and payload.swipe_hide_pending is not None)
+            else current.swipe_hide_pending
+        )
+
+        now_iso = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+        conn.execute(
+            """
+            INSERT INTO user_preferences (
+                user_id,
+                swipe_date_preset,
+                swipe_start_date,
+                swipe_end_date,
+                swipe_max_confidence,
+                swipe_sort_by,
+                swipe_hide_pending,
+                updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                swipe_date_preset = excluded.swipe_date_preset,
+                swipe_start_date = excluded.swipe_start_date,
+                swipe_end_date = excluded.swipe_end_date,
+                swipe_max_confidence = excluded.swipe_max_confidence,
+                swipe_sort_by = excluded.swipe_sort_by,
+                swipe_hide_pending = excluded.swipe_hide_pending,
+                updated_at = excluded.updated_at
+            """,
+            (
+                current_user.id,
+                preset,
+                start_date,
+                end_date,
+                max_conf,
+                sort_by,
+                1 if hide_pending else 0,
+                now_iso,
+            ),
+        )
+        return _load_review_preferences(conn, current_user.id)
 
 
 @router.get("/review-queue", response_model=ReviewQueueResponse)
 def get_review_queue(
     max_confidence: int = Query(default=99, ge=0, le=99),
     limit: int = Query(default=30, ge=1, le=100),
+    start_date: str | None = Query(default=None),
+    end_date: str | None = Query(default=None),
+    sort_by: SwipeSortBy = Query(default="confidence"),
+    account_id: str | None = Query(default=None),
+    hide_pending: bool = Query(default=False),
+    exclude_ids: str | None = Query(default=None),
     current_user: CurrentUser = Depends(get_current_user),
 ):
     """Return this user's unverified expense transactions (< 100 confidence) ordered for swipe review."""
+    clean_start = _validate_iso_date(start_date, "start_date")
+    clean_end = _validate_iso_date(end_date, "end_date")
+    clean_account = (account_id or "").strip() or None
+    excluded = _parse_exclude_ids(exclude_ids)
+
     with get_db() as conn:
         all_cats = conn.execute(
             """
@@ -175,47 +465,92 @@ def get_review_queue(
             (current_user.id,),
         ).fetchall()
 
+        where_sql, where_params = _build_review_where(
+            user_id=current_user.id,
+            max_confidence=max_confidence,
+            start_date=clean_start,
+            end_date=clean_end,
+            account_id=clean_account,
+            hide_pending=hide_pending,
+            exclude_ids=excluded,
+            alias="t",
+        )
+
         total_unverified = conn.execute(
-            """
-            SELECT COUNT(*) AS cnt
-            FROM transactions
-            WHERE user_id = ? AND is_transfer = 0 AND is_income = 0 AND category_confidence <= ?
-            """,
-            (current_user.id, max_confidence),
+            f"SELECT COUNT(*) AS cnt FROM transactions t WHERE {where_sql}",
+            where_params,
         ).fetchone()["cnt"]
 
+        skipped_in_filter = 0
+        if excluded:
+            base_where, base_params = _build_review_where(
+                user_id=current_user.id,
+                max_confidence=max_confidence,
+                start_date=clean_start,
+                end_date=clean_end,
+                account_id=clean_account,
+                hide_pending=hide_pending,
+                exclude_ids=None,
+                alias="t",
+            )
+            placeholders = ",".join("?" for _ in excluded)
+            skipped_in_filter = int(
+                conn.execute(
+                    f"SELECT COUNT(*) AS cnt FROM transactions t WHERE {base_where} AND t.id IN ({placeholders})",
+                    [*base_params, *excluded],
+                ).fetchone()["cnt"]
+            )
+
+        badge_unverified = _count_badge_unverified(
+            conn,
+            user_id=current_user.id,
+            start_date=clean_start,
+            end_date=clean_end,
+            hide_pending=hide_pending,
+        )
+
+        order_by_sql = _review_order_by(sort_by)
         rows = conn.execute(
             f"""
             {TX_JOIN_SELECT}
-            WHERE t.user_id = ?
-              AND t.is_transfer = 0
-              AND t.is_income = 0
-              AND t.category_confidence <= ?
-            ORDER BY
-                CASE WHEN t.last_reviewed_at IS NOT NULL THEN 0 ELSE 1 END ASC,
-                t.last_reviewed_at DESC,
-                t.category_confidence ASC,
-                t.date DESC
+            WHERE {where_sql}
+            ORDER BY {order_by_sql}
             LIMIT ?
             """,
-            (current_user.id, max_confidence, limit),
+            [*where_params, limit],
         ).fetchall()
 
         merchant_counts = _count_unverified_by_merchant(conn, current_user.id)
+        history = build_user_category_history(conn, current_user.id)
         recoverable_count = get_swipe_history_count(conn, current_user.id)
 
-    cards = [_build_review_card(row, all_cats, merchant_counts) for row in rows]
+    cards = [_build_review_card(row, all_cats, merchant_counts, history) for row in rows]
     return ReviewQueueResponse(
         items=cards,
         total_unverified=int(total_unverified),
+        badge_unverified=badge_unverified,
+        skipped_in_filter=skipped_in_filter,
         can_recover=recoverable_count > 0,
         recoverable_count=recoverable_count,
     )
 
 
 @router.post("/swipe/recover", response_model=RecoverSwipeResponse)
-def recover_swipe(current_user: CurrentUser = Depends(get_current_user)):
+def recover_swipe(
+    max_confidence: int = Query(default=99, ge=0, le=99),
+    start_date: str | None = Query(default=None),
+    end_date: str | None = Query(default=None),
+    account_id: str | None = Query(default=None),
+    hide_pending: bool = Query(default=False),
+    exclude_ids: str | None = Query(default=None),
+    current_user: CurrentUser = Depends(get_current_user),
+):
     """Undo this user's most recent swipe decision (including same-merchant bulk updates)."""
+    clean_start = _validate_iso_date(start_date, "start_date")
+    clean_end = _validate_iso_date(end_date, "end_date")
+    clean_account = (account_id or "").strip() or None
+    excluded = _parse_exclude_ids(exclude_ids)
+
     with get_db() as conn:
         try:
             recovered_tx_id, previous_direction, restored_count = recover_last_swipe(
@@ -234,28 +569,57 @@ def recover_swipe(current_user: CurrentUser = Depends(get_current_user)):
             (current_user.id,),
         ).fetchall()
         merchant_counts = _count_unverified_by_merchant(conn, current_user.id)
+        history = build_user_category_history(conn, current_user.id)
         row = conn.execute(
             f"{TX_JOIN_SELECT} WHERE t.id = ? AND t.user_id = ?",
             (recovered_tx_id, current_user.id),
         ).fetchone()
         recovered_card = (
-            _build_review_card(row, all_cats, merchant_counts) if row is not None else None
+            _build_review_card(row, all_cats, merchant_counts, history)
+            if row is not None
+            else None
+        )
+        matches_filter = _tx_matches_review_filter(
+            row,
+            max_confidence=max_confidence,
+            start_date=clean_start,
+            end_date=clean_end,
+            account_id=clean_account,
+            hide_pending=hide_pending,
+        )
+
+        # Ensure recovered tx itself is not counted as excluded.
+        effective_excluded = [eid for eid in excluded if eid != recovered_tx_id]
+        where_sql, where_params = _build_review_where(
+            user_id=current_user.id,
+            max_confidence=max_confidence,
+            start_date=clean_start,
+            end_date=clean_end,
+            account_id=clean_account,
+            hide_pending=hide_pending,
+            exclude_ids=effective_excluded,
+            alias="t",
         )
         remaining = conn.execute(
-            """
-            SELECT COUNT(*) AS cnt
-            FROM transactions
-            WHERE user_id = ? AND is_transfer = 0 AND is_income = 0 AND category_confidence < 100
-            """,
-            (current_user.id,),
+            f"SELECT COUNT(*) AS cnt FROM transactions t WHERE {where_sql}",
+            where_params,
         ).fetchone()["cnt"]
+        badge_unverified = _count_badge_unverified(
+            conn,
+            user_id=current_user.id,
+            start_date=clean_start,
+            end_date=clean_end,
+            hide_pending=hide_pending,
+        )
         recoverable_count = get_swipe_history_count(conn, current_user.id)
 
     return RecoverSwipeResponse(
         recovered_card=recovered_card,
+        matches_active_filter=matches_filter,
         restored_count=restored_count,
         previous_direction=previous_direction,  # type: ignore[arg-type]
         remaining_unverified=int(remaining),
+        badge_unverified=badge_unverified,
         can_recover=recoverable_count > 0,
         recoverable_count=recoverable_count,
     )
@@ -267,16 +631,27 @@ def swipe_transaction(
     payload: SwipeRequest,
     current_user: CurrentUser = Depends(get_current_user),
 ):
+    clean_start = _validate_iso_date(payload.start_date, "start_date")
+    clean_end = _validate_iso_date(payload.end_date, "end_date")
+    clean_account = (payload.account_id or "").strip() or None
+    excluded = _parse_exclude_ids(payload.exclude_ids)
+
     with get_db() as conn:
         try:
-            _, assigned_badge, rejected_ids, cycle_reset, merchant_updated_count = (
-                apply_swipe_decision(
-                    conn,
-                    user_id=current_user.id,
-                    tx_id=tx_id,
-                    direction=payload.direction,
-                    presented_alternative_id=payload.presented_alternative_id,
-                )
+            (
+                _,
+                assigned_badge,
+                rejected_ids,
+                cycle_reset,
+                merchant_updated_count,
+                affected_tx_ids,
+            ) = apply_swipe_decision(
+                conn,
+                user_id=current_user.id,
+                tx_id=tx_id,
+                direction=payload.direction,
+                presented_alternative_id=payload.presented_alternative_id,
+                apply_to_same_merchant=payload.apply_to_same_merchant,
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -300,16 +675,30 @@ def swipe_transaction(
                 (current_user.id,),
             ).fetchall()
             merchant_counts = _count_unverified_by_merchant(conn, current_user.id)
-            updated_card = _build_review_card(row, all_cats, merchant_counts)
+            history = build_user_category_history(conn, current_user.id)
+            updated_card = _build_review_card(row, all_cats, merchant_counts, history)
 
+        where_sql, where_params = _build_review_where(
+            user_id=current_user.id,
+            max_confidence=payload.max_confidence,
+            start_date=clean_start,
+            end_date=clean_end,
+            account_id=clean_account,
+            hide_pending=payload.hide_pending,
+            exclude_ids=excluded,
+            alias="t",
+        )
         remaining = conn.execute(
-            """
-            SELECT COUNT(*) AS cnt
-            FROM transactions
-            WHERE user_id = ? AND is_transfer = 0 AND is_income = 0 AND category_confidence < 100
-            """,
-            (current_user.id,),
+            f"SELECT COUNT(*) AS cnt FROM transactions t WHERE {where_sql}",
+            where_params,
         ).fetchone()["cnt"]
+        badge_unverified = _count_badge_unverified(
+            conn,
+            user_id=current_user.id,
+            start_date=clean_start,
+            end_date=clean_end,
+            hide_pending=payload.hide_pending,
+        )
         recoverable_count = get_swipe_history_count(conn, current_user.id)
 
     tx_out = _row_to_tx(row)
@@ -321,7 +710,10 @@ def swipe_transaction(
         rejected_category_ids=rejected_ids,
         cycle_reset=cycle_reset,
         remaining_unverified=int(remaining),
+        badge_unverified=badge_unverified,
         merchant_updated_count=merchant_updated_count,
+        affected_tx_ids=affected_tx_ids,
+        applied_to_same_merchant=payload.apply_to_same_merchant,
         can_recover=recoverable_count > 0,
         recoverable_count=recoverable_count,
         updated_card=updated_card,
