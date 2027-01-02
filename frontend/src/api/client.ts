@@ -12,6 +12,7 @@ import type {
   PerkCadence,
   PerkMatchSign,
   PerksDashboardResponse,
+  PerksQueryParams,
   PerkTrackingMode,
   PeriodKey,
   PlaidCompleteResponse,
@@ -232,9 +233,17 @@ export const api = {
   unlinkInstitution: (institutionId: string) =>
     request<void>(`/api/accounts/${institutionId}`, { method: 'DELETE' }),
 
-  getSummary: (period: PeriodKey, accountType?: AccountType) => {
+  getSummary: (
+    period: PeriodKey,
+    accountType?: AccountType,
+    customRange?: { startDate?: string; endDate?: string }
+  ) => {
     const params = new URLSearchParams({ period });
     if (accountType) params.set('account_type', accountType);
+    if (period === 'custom') {
+      if (customRange?.startDate) params.set('start_date', customRange.startDate);
+      if (customRange?.endDate) params.set('end_date', customRange.endDate);
+    }
     return request<SummaryResponse>(`/api/summary?${params.toString()}`);
   },
 
@@ -414,19 +423,23 @@ export const api = {
 
   getPerkTemplates: () => request<CardPerkTemplate[]>('/api/perks/templates'),
 
-  getPerks: () => request<PerksDashboardResponse>('/api/perks'),
+  getPerks: (query?: PerksQueryParams) =>
+    request<PerksDashboardResponse>(`/api/perks${buildPerksQuery(query)}`),
 
-  createPerkCard: (payload: {
-    template_id: string;
-    card_name?: string;
-    issuer?: string;
-    account_id?: string | null;
-    annual_fee?: number;
-    renewal_month?: number;
-    renewal_day?: number;
-    card_color?: string;
-  }) =>
-    request<PerksDashboardResponse>('/api/perks/cards', {
+  createPerkCard: (
+    payload: {
+      template_id: string;
+      card_name?: string;
+      issuer?: string;
+      account_id?: string | null;
+      annual_fee?: number;
+      renewal_month?: number;
+      renewal_day?: number;
+      card_color?: string;
+    },
+    query?: PerksQueryParams
+  ) =>
+    request<PerksDashboardResponse>(`/api/perks/cards${buildPerksQuery(query)}`, {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
@@ -442,17 +455,24 @@ export const api = {
       renewal_month?: number;
       renewal_day?: number;
       card_color?: string;
-    }
+    },
+    query?: PerksQueryParams
   ) =>
-    request<PerksDashboardResponse>(`/api/perks/cards/${encodeURIComponent(profileId)}`, {
-      method: 'PATCH',
-      body: JSON.stringify(payload),
-    }),
+    request<PerksDashboardResponse>(
+      `/api/perks/cards/${encodeURIComponent(profileId)}${buildPerksQuery(query)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    ),
 
-  deletePerkCard: (profileId: string) =>
-    request<PerksDashboardResponse>(`/api/perks/cards/${encodeURIComponent(profileId)}`, {
-      method: 'DELETE',
-    }),
+  deletePerkCard: (profileId: string, query?: PerksQueryParams) =>
+    request<PerksDashboardResponse>(
+      `/api/perks/cards/${encodeURIComponent(profileId)}${buildPerksQuery(query)}`,
+      {
+        method: 'DELETE',
+      }
+    ),
 
   createCardPerk: (
     profileId: string,
@@ -466,10 +486,11 @@ export const api = {
       tracking_mode: PerkTrackingMode;
       match_keywords?: string[];
       match_sign?: PerkMatchSign;
-    }
+    },
+    query?: PerksQueryParams
   ) =>
     request<PerksDashboardResponse>(
-      `/api/perks/cards/${encodeURIComponent(profileId)}/perks`,
+      `/api/perks/cards/${encodeURIComponent(profileId)}/perks${buildPerksQuery(query)}`,
       {
         method: 'POST',
         body: JSON.stringify(payload),
@@ -489,17 +510,24 @@ export const api = {
       match_keywords?: string[];
       match_sign?: PerkMatchSign;
       is_active?: boolean;
-    }
+    },
+    query?: PerksQueryParams
   ) =>
-    request<PerksDashboardResponse>(`/api/perks/items/${encodeURIComponent(perkId)}`, {
-      method: 'PATCH',
-      body: JSON.stringify(payload),
-    }),
+    request<PerksDashboardResponse>(
+      `/api/perks/items/${encodeURIComponent(perkId)}${buildPerksQuery(query)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    ),
 
-  deleteCardPerk: (perkId: string) =>
-    request<PerksDashboardResponse>(`/api/perks/items/${encodeURIComponent(perkId)}`, {
-      method: 'DELETE',
-    }),
+  deleteCardPerk: (perkId: string, query?: PerksQueryParams) =>
+    request<PerksDashboardResponse>(
+      `/api/perks/items/${encodeURIComponent(perkId)}${buildPerksQuery(query)}`,
+      {
+        method: 'DELETE',
+      }
+    ),
 
   setPerkUsage: (
     perkId: string,
@@ -509,16 +537,29 @@ export const api = {
       manual_amount?: number | null;
       note?: string;
       clear_override?: boolean;
-    }
+    },
+    query?: PerksQueryParams
   ) =>
     request<PerksDashboardResponse>(
-      `/api/perks/items/${encodeURIComponent(perkId)}/usage`,
+      `/api/perks/items/${encodeURIComponent(perkId)}/usage${buildPerksQuery(query)}`,
       {
         method: 'PUT',
         body: JSON.stringify(payload),
       }
     ),
 };
+
+function buildPerksQuery(query?: PerksQueryParams): string {
+  if (!query) return '';
+  const params = new URLSearchParams();
+  if (query.start_date) params.set('start_date', query.start_date);
+  if (query.end_date) params.set('end_date', query.end_date);
+  if (!query.start_date && !query.end_date && query.year !== undefined) {
+    params.set('year', String(query.year));
+  }
+  const qs = params.toString();
+  return qs ? `?${qs}` : '';
+}
 
 export function formatCurrency(amount: number): string {
   const abs = Math.abs(amount);

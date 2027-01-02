@@ -27,9 +27,41 @@ def _shift_month(year: int, month: int, delta: int) -> tuple[int, int]:
     return total // 12, (total % 12) + 1
 
 
-def resolve_period_dates(period: str, today: date | None = None) -> tuple[date, date, date, date]:
-    """Return (start_date, end_date, prev_start, prev_end) for a named period."""
+def resolve_period_dates(
+    period: str,
+    today: date | None = None,
+    start_date: date | None = None,
+    end_date: date | None = None,
+) -> tuple[date, date, date, date]:
+    """Return (start_date, end_date, prev_start, prev_end) for a named or custom period."""
     ref = today or date.today()
+
+    if period == "custom":
+        if start_date is None and end_date is None:
+            raise ValueError("start_date or end_date is required when period is 'custom'.")
+        start = start_date or date(2000, 1, 1)
+        end = end_date or max(ref, start)
+        if start > end:
+            raise ValueError("start_date must be on or before end_date.")
+
+        if start_date is None:
+            p_start, p_end = date(1999, 1, 1), date(1999, 12, 31)
+        elif start == date(start.year, 1, 1) and end == date(start.year, 12, 31):
+            p_start = date(start.year - 1, 1, 1)
+            p_end = date(start.year - 1, 12, 31)
+        elif (
+            start.year == end.year
+            and start.month == end.month
+            and start.day == 1
+            and end == _month_bounds(start.year, start.month)[1]
+        ):
+            py, pm = _shift_month(start.year, start.month, -1)
+            p_start, p_end = _month_bounds(py, pm)
+        else:
+            span_days = (end - start).days + 1
+            p_end = start - timedelta(days=1)
+            p_start = p_end - timedelta(days=span_days - 1)
+        return start, end, p_start, p_end
 
     if period == "last_month":
         y, m = _shift_month(ref.year, ref.month, -1)
@@ -74,9 +106,17 @@ def build_summary(
     user_id: str,
     period: str = "this_month",
     account_type: str | None = None,
+    start_date: date | None = None,
+    end_date: date | None = None,
+    as_of: date | None = None,
 ) -> SummaryResponse:
-    today = date.today()
-    start, end, prev_start, prev_end = resolve_period_dates(period, today=today)
+    today = as_of or date.today()
+    start, end, prev_start, prev_end = resolve_period_dates(
+        period,
+        today=today,
+        start_date=start_date,
+        end_date=end_date,
+    )
 
     linked_account_count = conn.execute(
         "SELECT COUNT(*) AS cnt FROM accounts WHERE user_id = ? AND is_active = 1",
@@ -265,12 +305,13 @@ def build_summary(
         for r in acc_rows
     ]
 
-    # Build 6-month calendar trend (oldest -> current month).
+    # Build 6-month calendar trend (oldest -> anchor month; anchored to custom end date when custom).
+    trend_anchor = end if period == "custom" else today
     trend_months: list[tuple[int, int]] = [
-        _shift_month(today.year, today.month, -offset) for offset in range(5, -1, -1)
+        _shift_month(trend_anchor.year, trend_anchor.month, -offset) for offset in range(5, -1, -1)
     ]
     trend_start = date(trend_months[0][0], trend_months[0][1], 1).isoformat()
-    trend_params: list[object] = [user_id, trend_start, today.isoformat()]
+    trend_params: list[object] = [user_id, trend_start, trend_anchor.isoformat()]
     if account_type in ("credit", "depository"):
         trend_params.append(account_type)
 

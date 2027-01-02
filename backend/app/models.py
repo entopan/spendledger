@@ -618,16 +618,26 @@ class CardPerkProfileOut(BaseModel):
     current_cycle_available: float
     ytd_redeemed: float
     annual_potential: float
+    period_potential: float = 0.0
     net_value: float
     fee_offset_percent: float | None = None
     perks: list[CardPerkOut]
 
 
+PerkPeriodMode = Literal["ytd", "year", "custom"]
+
+
 class PerksDashboardResponse(BaseModel):
     as_of_date: str
+    period_mode: PerkPeriodMode = "ytd"
+    start_date: str = ""
+    end_date: str = ""
+    is_historical: bool = False
+    available_years: list[int] = Field(default_factory=list)
     total_annual_fees: float
     total_ytd_redeemed: float
     total_annual_potential: float
+    total_period_potential: float = 0.0
     total_net_value: float
     overall_fee_offset_percent: float | None = None
     total_available_now: float

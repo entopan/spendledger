@@ -3668,3 +3668,317 @@ def test_device_bound_session_persists_while_open_and_rejects_other_devices_or_c
     )
 
 
+def test_overview_summary_custom_date_range(client: TestClient):
+    """Verify GET /api/summary?period=custom with full-year, single-month, arbitrary N-day,
+    single-bound ranges, anchored 6-month trend, account_type filter, and 400 validation."""
+    from app.database import get_db
+
+    cats = {c["name"]: c["id"] for c in client.get("/api/categories").json()}
+    cat_dining = cats["Restaurants"]
+    cat_other = cats["Other"]
+
+    with get_db() as conn:
+        conn.execute(
+            """
+            INSERT INTO institutions (
+                id, user_id, provider_item_id, provider_institution_id, name,
+                provider_type, status, created_at
+            )
+            VALUES ('inst_ov', 'usr_owner', 'item_ov', 'ins_ov', 'Demo Bank', 'plaid', 'connected', '2025-01-01T00:00:00Z')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO accounts (
+                id, user_id, institution_id, provider_account_id, name, mask, type, subtype, current_balance
+            )
+            VALUES
+                ('acc_ov_cc', 'usr_owner', 'inst_ov', 'pa_ov_cc', 'Sapphire', '1111', 'credit', 'credit card', 500.0),
+                ('acc_ov_chk', 'usr_owner', 'inst_ov', 'pa_ov_chk', 'Checking', '2222', 'depository', 'checking', 4000.0)
+            """
+        )
+        rows = [
+            # 2025 baseline year
+            ("tx_25_din", "acc_ov_cc", "2025-06-15", "Cafe 2025", 200.00, 0, 0, cat_dining),
+            ("tx_25_inc", "acc_ov_chk", "2025-06-20", "Payroll 2025", -1000.00, 1, 0, cat_other),
+            # 2026 transactions
+            ("tx_26_may", "acc_ov_cc", "2026-06-05", "Prior Window Coffee", 50.00, 0, 0, cat_dining),
+            ("tx_26_jun_cc", "acc_ov_cc", "2026-06-12", "Mid June Dinner", 100.00, 0, 0, cat_dining),
+            ("tx_26_jun_chk", "acc_ov_chk", "2026-06-15", "Zelle Split", 40.00, 0, 0, cat_other),
+            ("tx_26_oct", "acc_ov_cc", "2026-10-10", "Oct Groceries", 80.00, 0, 0, cat_dining),
+            ("tx_26_nov", "acc_ov_cc", "2026-11-18", "Nov Groceries", 120.00, 0, 0, cat_dining),
+            ("tx_26_dec_inc", "acc_ov_chk", "2026-12-01", "Payroll 2026", -1500.00, 1, 0, cat_other),
+            # Transfer (must always be excluded)
+            ("tx_26_tr", "acc_ov_chk", "2026-06-14", "Transfer", 999.00, 0, 1, cat_other),
+            # 2027 transaction (outside 2026 custom ranges)
+            ("tx_27_jan", "acc_ov_cc", "2027-01-01", "New Year Brunch", 75.00, 0, 0, cat_dining),
+        ]
+        for tid, acc, dt, merch, amt, is_inc, is_tr, cid in rows:
+            conn.execute(
+                """
+                INSERT INTO transactions (
+                    id, user_id, account_id, provider_tx_id, date, posted_date,
+                    merchant_name, raw_description, amount, payment_channel,
+                    category_id, category_confidence, is_pending, is_transfer, is_income
+                )
+                VALUES (?, 'usr_owner', ?, ?, ?, ?, ?, ?, ?, 'card', ?, 100, 0, ?, ?)
+                """,
+                (tid, acc, f"p_{tid}", dt, dt, merch, merch, amt, cid, is_tr, is_inc),
+            )
+
+    # 1. Full-year 2026 custom range -> compares against full-year 2025, 6-mo trend anchored to Dec 2026
+    yr_res = client.get("/api/summary?period=custom&start_date=2026-01-01&end_date=2026-12-31")
+    assert yr_res.status_code == 200
+    yr_data = yr_res.json()
+    assert yr_data["period"] == "custom"
+    assert yr_data["start_date"] == "2026-01-01"
+    assert yr_data["end_date"] == "2026-12-31"
+    assert yr_data["total_spend"] == 390.0  # 50 + 100 + 40 + 80 + 120 (transfer & 2027 excluded)
+    assert yr_data["previous_period_spend"] == 200.0
+    assert yr_data["delta_percent"] == 95.0
+    assert yr_data["total_income"] == 1500.0
+    assert yr_data["previous_period_income"] == 1000.0
+    assert yr_data["income_delta_percent"] == 50.0
+    assert [m["month"] for m in yr_data["monthly_trend"]] == [
+        "2026-07",
+        "2026-08",
+        "2026-09",
+        "2026-10",
+        "2026-11",
+        "2026-12",
+    ]
+    trend_by_month = {m["month"]: m["total"] for m in yr_data["monthly_trend"]}
+    assert trend_by_month["2026-10"] == 80.0
+    assert trend_by_month["2026-11"] == 120.0
+
+    # 2. Single calendar month custom range (Nov 2026) -> compares against full Oct 2026
+    nov_res = client.get("/api/summary?period=custom&start_date=2026-11-01&end_date=2026-11-30")
+    assert nov_res.status_code == 200
+    nov_data = nov_res.json()
+    assert nov_data["total_spend"] == 120.0
+    assert nov_data["previous_period_spend"] == 80.0
+    assert nov_data["delta_percent"] == 50.0
+
+    # 3. Arbitrary 10-day range + credit-only account_type filter
+    ten_res = client.get(
+        "/api/summary?period=custom&start_date=2026-06-10&end_date=2026-06-19&account_type=credit"
+    )
+    assert ten_res.status_code == 200
+    ten_data = ten_res.json()
+    assert ten_data["total_spend"] == 100.0  # excludes checking Zelle $40 and transfer
+    assert ten_data["previous_period_spend"] == 50.0  # 2026-05-31 .. 2026-06-09
+    assert ten_data["delta_percent"] == 100.0
+
+    # 4. Single-bound custom queries work cleanly
+    end_only = client.get("/api/summary?period=custom&end_date=2025-12-31")
+    assert end_only.status_code == 200
+    assert end_only.json()["total_spend"] == 200.0
+    assert end_only.json()["delta_percent"] is None
+
+    # 5. Validation errors return HTTP 400
+    assert client.get("/api/summary?period=custom").status_code == 400
+    assert client.get("/api/summary?period=custom&start_date=2026-08-10&end_date=2026-08-01").status_code == 400
+    assert client.get("/api/summary?period=custom&start_date=2026-02-31&end_date=2026-03-01").status_code == 400
+
+
+def test_perks_year_presets_and_custom_date_range(client: TestClient):
+    """Verify Perks YTD, full historical years (2026, 2025, etc.), custom sub-year & cross-year
+    date ranges, transaction clipping, available_years discovery, and mutation query preservation."""
+    from app.database import get_db
+
+    cats = {c["name"]: c["id"] for c in client.get("/api/categories").json()}
+    cat_other = cats["Other"]
+
+    with get_db() as conn:
+        conn.execute(
+            """
+            INSERT INTO institutions (
+                id, user_id, provider_item_id, provider_institution_id, name,
+                provider_type, status, created_at
+            )
+            VALUES
+                ('inst_pk2_amex', 'usr_owner', 'item_pk2_amex', 'ins_amex', 'American Express', 'plaid', 'connected', '2023-01-01T00:00:00Z'),
+                ('inst_pk2_chase', 'usr_owner', 'item_pk2_chase', 'ins_chase', 'Chase', 'plaid', 'connected', '2023-01-01T00:00:00Z')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO accounts (
+                id, user_id, institution_id, provider_account_id, name, mask, type, subtype, current_balance
+            )
+            VALUES
+                ('acc_pk2_plat', 'usr_owner', 'inst_pk2_amex', 'pa_pk2_plat', 'Platinum Card', '1008', 'credit', 'credit card', 900.0),
+                ('acc_pk2_csr', 'usr_owner', 'inst_pk2_chase', 'pa_pk2_csr', 'Sapphire Reserve', '7777', 'credit', 'credit card', 450.0)
+            """
+        )
+        tx_rows = [
+            # 2023 transaction (should surface 2023 in available_years)
+            ("tx_p2_23_dig", "acc_pk2_plat", "2023-05-10", "AMEX DIGITAL ENTERTAINMENT", "NYTIMES CREDIT", -20.00),
+            # 2025 transactions
+            ("tx_p2_25_dig_nov", "acc_pk2_plat", "2025-11-12", "AMEX DIGITAL ENTERTAINMENT", "DISNEY+ DIGITAL CREDIT", -25.00),
+            ("tx_p2_25_resy_q4", "acc_pk2_plat", "2025-10-20", "AMEX RESY CREDIT", "RESY DINING CREDIT", -100.00),
+            # 2026 H1 transactions
+            ("tx_p2_26_dig_feb", "acc_pk2_plat", "2026-02-14", "AMEX DIGITAL ENTERTAINMENT", "NYTIMES DIGITAL CREDIT", -25.00),
+            ("tx_p2_26_resy_q1", "acc_pk2_plat", "2026-03-10", "AMEX RESY CREDIT", "RESY DINING CREDIT", -75.00),
+            # 2026 H2 transactions
+            ("tx_p2_26_dig_nov", "acc_pk2_plat", "2026-11-18", "AMEX DIGITAL ENTERTAINMENT", "DISNEY+ DIGITAL CREDIT", -25.00),
+            ("tx_p2_26_clr_dec", "acc_pk2_plat", "2026-12-12", "AMEX CLEAR CREDIT", "AMEX CLEAR+ CREDIT", -209.00),
+            # CSR 2026 billable year (Jun 1, 2026 - May 31, 2027)
+            ("tx_p2_26_csr_trv", "acc_pk2_csr", "2026-07-05", "CHASE TRAVEL CREDIT", "ANNUAL TRAVEL CREDIT", -300.00),
+            # 2027 YTD transaction
+            ("tx_p2_27_dig_jan", "acc_pk2_plat", "2027-01-01", "AMEX DIGITAL ENTERTAINMENT", "NYTIMES DIGITAL CREDIT", -25.00),
+        ]
+        for tid, acc, dt, merch, raw, amt in tx_rows:
+            conn.execute(
+                """
+                INSERT INTO transactions (
+                    id, user_id, account_id, provider_tx_id, date, posted_date,
+                    merchant_name, raw_description, amount, payment_channel,
+                    category_id, category_confidence, is_pending, is_transfer
+                )
+                VALUES (?, 'usr_owner', ?, ?, ?, ?, ?, ?, ?, 'card', ?, 100, 0, 0)
+                """,
+                (tid, acc, f"p_{tid}", dt, dt, merch, raw, amt, cat_other),
+            )
+
+    r1 = client.post(
+        "/api/perks/cards?as_of=2027-01-01",
+        json={"template_id": "amex_platinum", "account_id": "acc_pk2_plat"},
+    )
+    assert r1.status_code == 201
+    r2 = client.post(
+        "/api/perks/cards?as_of=2027-01-01",
+        json={
+            "template_id": "chase_sapphire_reserve",
+            "account_id": "acc_pk2_csr",
+            "renewal_month": 6,
+            "renewal_day": 1,
+        },
+    )
+    assert r2.status_code == 201
+
+    # 1. Default YTD on 2027-01-01
+    ytd_dash = r2.json()
+    assert ytd_dash["period_mode"] == "ytd"
+    assert ytd_dash["is_historical"] is False
+    assert ytd_dash["start_date"] == "2027-01-01"
+    assert ytd_dash["end_date"] == "2027-01-01"
+    assert ytd_dash["available_years"] == [2026, 2025, 2024, 2023]
+    ytd_plat = next(c for c in ytd_dash["cards"] if c["template_id"] == "amex_platinum")
+    assert ytd_plat["ytd_redeemed"] == 25.0  # Only 2027-01-01 digital entertainment credit
+
+    # 2. Full historical year 2026
+    y26_res = client.get("/api/perks?as_of=2027-01-01&year=2026")
+    assert y26_res.status_code == 200
+    y26 = y26_res.json()
+    assert y26["period_mode"] == "year"
+    assert y26["is_historical"] is True
+    assert y26["start_date"] == "2026-01-01"
+    assert y26["end_date"] == "2026-12-31"
+    assert y26["expiring_soon_count"] == 0
+    assert y26["total_available_now"] == 0.0
+
+    plat_26 = next(c for c in y26["cards"] if c["template_id"] == "amex_platinum")
+    perks_26 = {p["name"]: p for p in plat_26["perks"]}
+    # Digital Entertainment matched Feb ($25) + Nov ($25) = $50, both listed in matched_transactions
+    dig_26 = perks_26["Digital Entertainment Credit"]
+    assert dig_26["cycle_used"] == 50.0
+    assert dig_26["ytd_redeemed"] == 50.0
+    assert len(dig_26["matched_transactions"]) == 2
+    assert all(not seg["is_future"] for seg in dig_26["cycle_periods"])
+    # CLEAR+ ($209) + Resy ($75) + Digital ($50) = $334.0
+    assert plat_26["ytd_redeemed"] == 334.0
+    assert plat_26["period_potential"] == plat_26["annual_potential"]
+
+    csr_26 = next(c for c in y26["cards"] if c["template_id"] == "chase_sapphire_reserve")
+    csr_travel_26 = next(p for p in csr_26["perks"] if p["name"] == "Annual Travel Credit")
+    assert csr_travel_26["period_key"] == "anniv:2026-06-01"
+    assert csr_travel_26["cycle_used"] == 300.0
+
+    # 3. Historical year 2025 isolates 2025 credits only
+    y25 = client.get("/api/perks?as_of=2027-01-01&year=2025").json()
+    assert y25["period_mode"] == "year"
+    assert y25["is_historical"] is True
+    plat_25 = next(c for c in y25["cards"] if c["template_id"] == "amex_platinum")
+    assert plat_25["ytd_redeemed"] == 125.0  # $25 Nov digital + $100 Q4 Resy
+
+    # 4. Mutating manual usage while viewing year=2026 preserves year=2026 and evaluates Dec $35 bonus
+    uber_26 = perks_26["Uber Cash"]
+    log_dec_res = client.put(
+        f"/api/perks/items/{uber_26['id']}/usage?as_of=2027-01-01&year=2026",
+        json={"period_key": "2026-12", "manual_amount": 20.0, "note": "Partial Dec ride"},
+    )
+    assert log_dec_res.status_code == 200
+    log_dec_dash = log_dec_res.json()
+    assert log_dec_dash["period_mode"] == "year"
+    assert log_dec_dash["start_date"] == "2026-01-01"
+    plat_26_after = next(c for c in log_dec_dash["cards"] if c["template_id"] == "amex_platinum")
+    uber_26_after = next(p for p in plat_26_after["perks"] if p["id"] == uber_26["id"])
+    assert uber_26_after["cycle_used"] == 20.0
+    dec_seg = next(s for s in uber_26_after["cycle_periods"] if s["period_key"] == "2026-12")
+    assert dec_seg["allowance"] == 35.0
+    assert dec_seg["used_amount"] == 20.0
+    assert dec_seg["status"] == "partial"  # Not falsely marked full against Jan's $15 allowance!
+    assert plat_26_after["ytd_redeemed"] == 354.0
+
+    # 5. Custom sub-year range: H1 2026 (2026-01-01 .. 2026-06-30)
+    h1_res = client.get(
+        "/api/perks?as_of=2027-01-01&start_date=2026-01-01&end_date=2026-06-30"
+    )
+    assert h1_res.status_code == 200
+    h1 = h1_res.json()
+    assert h1["period_mode"] == "custom"
+    assert h1["is_historical"] is True
+    plat_h1 = next(c for c in h1["cards"] if c["template_id"] == "amex_platinum")
+    perks_h1 = {p["name"]: p for p in plat_h1["perks"]}
+    # Uber Cash: 6 months (Jan-Jun) * $15 = $90
+    assert len(perks_h1["Uber Cash"]["cycle_periods"]) == 6
+    assert perks_h1["Uber Cash"]["cycle_total"] == 90.0
+    # Resy: 2 quarters (Q1, Q2) = $200, matched Q1 $75
+    assert [s["period_key"] for s in perks_h1["Resy Dining Credit"]["cycle_periods"]] == [
+        "2026-Q1",
+        "2026-Q2",
+    ]
+    assert perks_h1["Resy Dining Credit"]["cycle_used"] == 75.0
+    # CLEAR+: Dec 2026 credit MUST be clipped out of H1 2026!
+    assert perks_h1["CLEAR+ Membership Credit"]["cycle_used"] == 0.0
+    # Digital Entertainment: Feb $25 included, Nov $25 excluded
+    assert perks_h1["Digital Entertainment Credit"]["cycle_used"] == 25.0
+    assert plat_h1["ytd_redeemed"] == 100.0  # $75 Resy + $25 Digital
+    assert plat_h1["period_potential"] < plat_h1["annual_potential"]
+
+    # 6. Cross-year custom range: Oct 1, 2025 .. Mar 31, 2026
+    cross_res = client.get(
+        "/api/perks?as_of=2027-01-01&start_date=2025-10-01&end_date=2026-03-31"
+    )
+    assert cross_res.status_code == 200
+    cross = cross_res.json()
+    assert cross["period_mode"] == "custom"
+    plat_cross = next(c for c in cross["cards"] if c["template_id"] == "amex_platinum")
+    perks_cross = {p["name"]: p for p in plat_cross["perks"]}
+    assert [s["period_key"] for s in perks_cross["Resy Dining Credit"]["cycle_periods"]] == [
+        "2025-Q4",
+        "2026-Q1",
+    ]
+    assert [s["short_label"] for s in perks_cross["Resy Dining Credit"]["cycle_periods"]] == [
+        "Q4 '25",
+        "Q1 '26",
+    ]
+    assert perks_cross["Resy Dining Credit"]["cycle_used"] == 175.0  # $100 (2025-Q4) + $75 (2026-Q1)
+    assert [s["period_key"] for s in perks_cross["Digital Entertainment Credit"]["cycle_periods"]] == [
+        "2025-10",
+        "2025-11",
+        "2025-12",
+        "2026-01",
+        "2026-02",
+        "2026-03",
+    ]
+    assert perks_cross["Digital Entertainment Credit"]["cycle_used"] == 50.0  # Nov 2025 + Feb 2026
+
+    # 7. Validation errors return HTTP 400
+    assert client.get("/api/perks?start_date=2026-08-01&end_date=2026-07-01").status_code == 400
+    assert client.get("/api/perks?start_date=2026-02-31&end_date=2026-03-01").status_code == 400
+    assert client.get("/api/perks?start_date=2010-01-01&end_date=2026-12-31").status_code == 400
+
+
+

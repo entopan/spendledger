@@ -19,6 +19,7 @@ from app.models import (
     PerkCyclePeriodOut,
     PerkCycleType,
     PerkMatchedTransactionOut,
+    PerkPeriodMode,
     PerksDashboardResponse,
     PerkTemplateItemOut,
     SetPerkUsageRequest,
@@ -831,6 +832,398 @@ def list_full_cycle_periods(
     return [(cur, short_lbl, False)]
 
 
+_MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+
+def _format_range_label(start: date, end: date) -> str:
+    if start == end:
+        return f"{_MONTH_ABBR[start.month - 1]} {start.day}, {start.year}"
+    if start.year == end.year:
+        return f"{_MONTH_ABBR[start.month - 1]} {start.day} – {_MONTH_ABBR[end.month - 1]} {end.day}, {end.year}"
+    return (
+        f"{_MONTH_ABBR[start.month - 1]} {start.day}, {start.year} – "
+        f"{_MONTH_ABBR[end.month - 1]} {end.day}, {end.year}"
+    )
+
+
+def _resolve_perks_date_scope(
+    today: date,
+    year: int | None = None,
+    start_date: date | None = None,
+    end_date: date | None = None,
+) -> tuple[PerkPeriodMode, date, date, bool]:
+    """Return (period_mode, range_start, range_end, is_historical)."""
+    if start_date is not None or end_date is not None:
+        r_start = start_date or date(end_date.year, 1, 1)  # type: ignore[union-attr]
+        r_end = end_date or max(today, r_start)
+        if r_start > r_end:
+            raise ValueError("start_date must be on or before end_date.")
+        if (r_end.year - r_start.year) > 10:
+            raise ValueError("Custom perks date range cannot exceed 10 years.")
+        return "custom", r_start, r_end, r_end < today
+
+    if year is not None and year != today.year:
+        if year < 2000 or year > 2100:
+            raise ValueError("year must be between 2000 and 2100.")
+        r_start = date(year, 1, 1)
+        r_end = date(year, 12, 31)
+        return "year", r_start, r_end, r_end < today
+
+    return "ytd", date(today.year, 1, 1), today, False
+
+
+def _list_year_periods(
+    cadence: str,
+    target_year: int,
+    today: date,
+    amount: float,
+    december_bonus_amount: float = 0.0,
+    renewal_month: int = 1,
+    renewal_day: int = 1,
+    multi_year_interval: int = 4,
+) -> list[tuple[PeriodWindow, str, bool]]:
+    """Return all cycle windows for a specific calendar year (or billable year starting in target_year)."""
+    y = target_year
+    if cadence == "monthly":
+        out: list[tuple[PeriodWindow, str, bool]] = []
+        for month_idx in range(1, 13):
+            start = date(y, month_idx, 1)
+            end = date(y, month_idx, calendar.monthrange(y, month_idx)[1])
+            allowance = round(amount + (december_bonus_amount if month_idx == 12 else 0.0), 2)
+            out.append(
+                (
+                    PeriodWindow(
+                        period_key=f"{y:04d}-{month_idx:02d}",
+                        period_label=start.strftime("%b %Y"),
+                        start_date=start,
+                        end_date=end,
+                        allowance=allowance,
+                    ),
+                    _MONTH_INITIALS[month_idx - 1],
+                    start > today,
+                )
+            )
+        return out
+
+    if cadence == "quarterly":
+        out = []
+        for q in range(1, 5):
+            sm = (q - 1) * 3 + 1
+            em = sm + 2
+            start = date(y, sm, 1)
+            end = date(y, em, calendar.monthrange(y, em)[1])
+            out.append(
+                (
+                    PeriodWindow(
+                        period_key=f"{y:04d}-Q{q}",
+                        period_label=f"Q{q} {y}",
+                        start_date=start,
+                        end_date=end,
+                        allowance=round(amount, 2),
+                    ),
+                    f"Q{q}",
+                    start > today,
+                )
+            )
+        return out
+
+    if cadence == "semiannual":
+        h1_start = date(y, 1, 1)
+        h2_start = date(y, 7, 1)
+        return [
+            (
+                PeriodWindow(
+                    period_key=f"{y:04d}-H1",
+                    period_label=f"Jan–Jun {y}",
+                    start_date=h1_start,
+                    end_date=date(y, 6, 30),
+                    allowance=round(amount, 2),
+                ),
+                "H1",
+                h1_start > today,
+            ),
+            (
+                PeriodWindow(
+                    period_key=f"{y:04d}-H2",
+                    period_label=f"Jul–Dec {y}",
+                    start_date=h2_start,
+                    end_date=date(y, 12, 31),
+                    allowance=round(amount, 2),
+                ),
+                "H2",
+                h2_start > today,
+            ),
+        ]
+
+    if cadence == "annual_anniversary":
+        anniv_start = _safe_date(y, renewal_month, renewal_day)
+        next_anniv = _safe_date(y + 1, renewal_month, renewal_day)
+        anniv_end = next_anniv - timedelta(days=1)
+        return [
+            (
+                PeriodWindow(
+                    period_key=f"anniv:{anniv_start.isoformat()}",
+                    period_label=f"{anniv_start.strftime('%b %Y')}–{anniv_end.strftime('%b %Y')}",
+                    start_date=anniv_start,
+                    end_date=anniv_end,
+                    allowance=round(amount, 2),
+                ),
+                "Billable Yr",
+                anniv_start > today,
+            )
+        ]
+
+    if cadence == "multi_year":
+        interval = max(2, multi_year_interval)
+        start = _safe_date(y - interval + 1, 1, 1)
+        end = date(y, 12, 31)
+        return [
+            (
+                PeriodWindow(
+                    period_key=f"multi{interval}",
+                    period_label=f"{start.year}–{end.year} ({interval}-yr window)",
+                    start_date=start,
+                    end_date=end,
+                    allowance=round(amount, 2),
+                ),
+                f"{interval}-Yr",
+                date(y, 1, 1) > today,
+            )
+        ]
+
+    # annual_calendar
+    start = date(y, 1, 1)
+    end = date(y, 12, 31)
+    return [
+        (
+            PeriodWindow(
+                period_key=f"{y:04d}",
+                period_label=f"{y}",
+                start_date=start,
+                end_date=end,
+                allowance=round(amount, 2),
+            ),
+            str(y),
+            start > today,
+        )
+    ]
+
+
+def list_range_periods(
+    cadence: str,
+    range_start: date,
+    range_end: date,
+    today: date,
+    amount: float,
+    december_bonus_amount: float = 0.0,
+    renewal_month: int = 1,
+    renewal_day: int = 1,
+    multi_year_interval: int = 4,
+) -> list[tuple[PeriodWindow, str, bool]]:
+    """Return every perk reset window overlapping [range_start, range_end]."""
+    multi_year_span = range_start.year != range_end.year
+
+    if cadence == "monthly":
+        ym_list: list[tuple[int, int]] = []
+        cy, cm = range_start.year, range_start.month
+        while (cy, cm) <= (range_end.year, range_end.month):
+            ym_list.append((cy, cm))
+            if cm == 12:
+                cy += 1
+                cm = 1
+            else:
+                cm += 1
+        use_abbrev = len(ym_list) <= 4
+        out: list[tuple[PeriodWindow, str, bool]] = []
+        for y, m in ym_list:
+            start = date(y, m, 1)
+            end = date(y, m, calendar.monthrange(y, m)[1])
+            allowance = round(amount + (december_bonus_amount if m == 12 else 0.0), 2)
+            if use_abbrev:
+                short_lbl = f"{_MONTH_ABBR[m - 1]} '{y % 100:02d}" if multi_year_span else _MONTH_ABBR[m - 1]
+            else:
+                short_lbl = _MONTH_INITIALS[m - 1]
+            out.append(
+                (
+                    PeriodWindow(
+                        period_key=f"{y:04d}-{m:02d}",
+                        period_label=start.strftime("%b %Y"),
+                        start_date=start,
+                        end_date=end,
+                        allowance=allowance,
+                    ),
+                    short_lbl,
+                    start > today,
+                )
+            )
+        return out
+
+    if cadence == "quarterly":
+        out = []
+        for y in range(range_start.year, range_end.year + 1):
+            for q in range(1, 5):
+                sm = (q - 1) * 3 + 1
+                em = sm + 2
+                start = date(y, sm, 1)
+                end = date(y, em, calendar.monthrange(y, em)[1])
+                if start <= range_end and end >= range_start:
+                    short_lbl = f"Q{q} '{y % 100:02d}" if multi_year_span else f"Q{q}"
+                    out.append(
+                        (
+                            PeriodWindow(
+                                period_key=f"{y:04d}-Q{q}",
+                                period_label=f"Q{q} {y}",
+                                start_date=start,
+                                end_date=end,
+                                allowance=round(amount, 2),
+                            ),
+                            short_lbl,
+                            start > today,
+                        )
+                    )
+        return out
+
+    if cadence == "semiannual":
+        out = []
+        for y in range(range_start.year, range_end.year + 1):
+            halves = [
+                (1, date(y, 1, 1), date(y, 6, 30), f"Jan–Jun {y}"),
+                (2, date(y, 7, 1), date(y, 12, 31), f"Jul–Dec {y}"),
+            ]
+            for h, start, end, label in halves:
+                if start <= range_end and end >= range_start:
+                    short_lbl = f"H{h} '{y % 100:02d}" if multi_year_span else f"H{h}"
+                    out.append(
+                        (
+                            PeriodWindow(
+                                period_key=f"{y:04d}-H{h}",
+                                period_label=label,
+                                start_date=start,
+                                end_date=end,
+                                allowance=round(amount, 2),
+                            ),
+                            short_lbl,
+                            start > today,
+                        )
+                    )
+        return out
+
+    if cadence == "annual_anniversary":
+        raw_windows: list[PeriodWindow] = []
+        for y in range(range_start.year - 1, range_end.year + 1):
+            anniv_start = _safe_date(y, renewal_month, renewal_day)
+            anniv_end = _safe_date(y + 1, renewal_month, renewal_day) - timedelta(days=1)
+            if anniv_start <= range_end and anniv_end >= range_start:
+                raw_windows.append(
+                    PeriodWindow(
+                        period_key=f"anniv:{anniv_start.isoformat()}",
+                        period_label=f"{anniv_start.strftime('%b %Y')}–{anniv_end.strftime('%b %Y')}",
+                        start_date=anniv_start,
+                        end_date=anniv_end,
+                        allowance=round(amount, 2),
+                    )
+                )
+        out = []
+        for win in raw_windows:
+            short_lbl = (
+                "Billable Yr"
+                if len(raw_windows) == 1
+                else f"{win.start_date.strftime('%b %y')}–{win.end_date.strftime('%b %y')}"
+            )
+            out.append((win, short_lbl, win.start_date > today))
+        return out
+
+    if cadence == "multi_year":
+        interval = max(2, multi_year_interval)
+        start = _safe_date(range_end.year - interval + 1, 1, 1)
+        end = date(range_end.year, 12, 31)
+        return [
+            (
+                PeriodWindow(
+                    period_key=f"multi{interval}",
+                    period_label=f"{start.year}–{end.year} ({interval}-yr window)",
+                    start_date=start,
+                    end_date=end,
+                    allowance=round(amount, 2),
+                ),
+                f"{interval}-Yr",
+                range_start > today,
+            )
+        ]
+
+    # annual_calendar
+    out = []
+    for y in range(range_start.year, range_end.year + 1):
+        start = date(y, 1, 1)
+        end = date(y, 12, 31)
+        out.append(
+            (
+                PeriodWindow(
+                    period_key=f"{y:04d}",
+                    period_label=f"{y}",
+                    start_date=start,
+                    end_date=end,
+                    allowance=round(amount, 2),
+                ),
+                str(y),
+                start > today,
+            )
+        )
+    return out
+
+
+def _override_applies_to_scope(
+    cadence: str,
+    override_row: sqlite3.Row | None,
+    period_mode: PerkPeriodMode,
+    range_start: date,
+    range_end: date,
+    today: date,
+) -> sqlite3.Row | None:
+    if override_row is None or cadence != "multi_year" or period_mode == "ytd":
+        return override_row
+    if range_start <= today <= range_end:
+        return override_row
+    updated_iso = str(override_row["updated_at"] or "")[:10]
+    if range_start.isoformat() <= updated_iso <= range_end.isoformat():
+        return override_row
+    return None
+
+
+def _compute_available_years(
+    conn: sqlite3.Connection,
+    user_id: str,
+    linked_acc_ids: list[str],
+    override_rows: list[sqlite3.Row],
+    today: date,
+) -> list[int]:
+    years: set[int] = {
+        yr for yr in (today.year - 1, today.year - 2, today.year - 3) if yr >= 2000
+    }
+    if linked_acc_ids:
+        placeholders = ",".join("?" for _ in linked_acc_ids)
+        yr_rows = conn.execute(
+            f"""
+            SELECT DISTINCT CAST(substr(date, 1, 4) AS INTEGER) AS yr
+            FROM transactions
+            WHERE user_id = ?
+              AND account_id IN ({placeholders})
+            """,
+            [user_id, *linked_acc_ids],
+        ).fetchall()
+        for row in yr_rows:
+            yr = int(row["yr"] or 0)
+            if 2000 <= yr < today.year:
+                years.add(yr)
+    for ov in override_rows:
+        m = re.search(r"(\d{4})", str(ov["period_key"] or ""))
+        if m:
+            yr = int(m.group(1))
+            if 2000 <= yr < today.year:
+                years.add(yr)
+    return sorted(years, reverse=True)
+
+
 def _resolve_cycle_metadata(
     cadence: str,
     today: date,
@@ -896,12 +1289,19 @@ def _match_transactions_for_window(
     window: PeriodWindow,
     keywords: list[str],
     match_sign: str,
+    clip_start: date | None = None,
+    clip_end: date | None = None,
 ) -> tuple[float, list[PerkMatchedTransactionOut]]:
     if not keywords or not card_txs:
         return 0.0, []
 
-    start_iso = window.start_date.isoformat()
-    end_iso = window.end_date.isoformat()
+    eff_start = max(window.start_date, clip_start) if clip_start is not None else window.start_date
+    eff_end = min(window.end_date, clip_end) if clip_end is not None else window.end_date
+    if eff_start > eff_end:
+        return 0.0, []
+
+    start_iso = eff_start.isoformat()
+    end_iso = eff_end.isoformat()
     matched: list[PerkMatchedTransactionOut] = []
     raw_total = 0.0
 
@@ -981,8 +1381,17 @@ def build_perks_dashboard(
     conn: sqlite3.Connection,
     user_id: str,
     as_of: date | None = None,
+    year: int | None = None,
+    start_date: date | None = None,
+    end_date: date | None = None,
 ) -> PerksDashboardResponse:
     today = as_of or date.today()
+    period_mode, range_start, range_end, is_historical = _resolve_perks_date_scope(
+        today,
+        year=year,
+        start_date=start_date,
+        end_date=end_date,
+    )
 
     profile_rows = conn.execute(
         """
@@ -1031,11 +1440,16 @@ def build_perks_dashboard(
     linked_acc_ids = sorted(
         {str(r["account_id"]) for r in profile_rows if r["account_id"]}
     )
+    available_years = _compute_available_years(
+        conn, user_id, linked_acc_ids, override_rows, today
+    )
+
     txs_by_account: dict[str, list[sqlite3.Row]] = {}
     if linked_acc_ids:
         placeholders = ",".join("?" for _ in linked_acc_ids)
-        # Look back up to 5 years to support 4-year Global Entry / TSA PreCheck credits.
-        earliest_iso = _safe_date(today.year - 5, 1, 1).isoformat()
+        # Look back up to 5 years before the earliest active date to support multi-year credits.
+        earliest_year = max(1990, min(today.year, range_start.year) - 5)
+        earliest_iso = _safe_date(earliest_year, 1, 1).isoformat()
         tx_rows = conn.execute(
             f"""
             SELECT
@@ -1057,6 +1471,7 @@ def build_perks_dashboard(
     total_annual_fees = 0.0
     total_ytd_redeemed = 0.0
     total_annual_potential = 0.0
+    total_period_potential = 0.0
     total_available_now = 0.0
 
     for prof in profile_rows:
@@ -1070,6 +1485,7 @@ def build_perks_dashboard(
         card_perks_out: list[CardPerkOut] = []
         card_ytd_redeemed = 0.0
         card_annual_potential = 0.0
+        card_period_potential = 0.0
         card_available_now = 0.0
         card_active_count = 0
         card_used_count = 0
@@ -1085,137 +1501,378 @@ def build_perks_dashboard(
             match_sign = str(pr["match_sign"] or "credit")
             keywords = _parse_keywords(pr["match_keywords"])
             is_active = bool(pr["is_active"])
+            perk_annual_pot = _annualized_perk_value(amount, cadence, dec_bonus, interval)
 
-            current_win = resolve_current_period(
-                cadence=cadence,
-                today=today,
-                amount=amount,
-                december_bonus_amount=dec_bonus,
-                renewal_month=ren_month,
-                renewal_day=ren_day,
-                multi_year_interval=interval,
-            )
-
-            # Match transactions for the current window
-            if tracking_mode == "hybrid" and acc_id and keywords:
-                auto_amt, matched_txs = _match_transactions_for_window(
-                    card_txs, current_win, keywords, match_sign
+            if period_mode == "ytd":
+                current_win = resolve_current_period(
+                    cadence=cadence,
+                    today=today,
+                    amount=amount,
+                    december_bonus_amount=dec_bonus,
+                    renewal_month=ren_month,
+                    renewal_day=ren_day,
+                    multi_year_interval=interval,
                 )
-            else:
-                auto_amt, matched_txs = 0.0, []
 
-            cur_override = overrides_by_key.get((perk_id, current_win.period_key))
-            used_amt, source, manual_val, is_marked, manual_note = _resolve_window_usage(
-                current_win, auto_amt, cur_override
-            )
-            remaining_amt = round(max(0.0, current_win.allowance - used_amt), 2)
-            usage_pct = (
-                round(min(100.0, (used_amt / current_win.allowance) * 100.0), 1)
-                if current_win.allowance > 0
-                else 0.0
-            )
-            if remaining_amt <= 0.01:
-                status = "used"
-            elif used_amt > 0.0:
-                status = "partial"
-            else:
-                status = "available"
+                # Match transactions for the current window
+                if tracking_mode == "hybrid" and acc_id and keywords:
+                    auto_amt, matched_txs = _match_transactions_for_window(
+                        card_txs, current_win, keywords, match_sign
+                    )
+                else:
+                    auto_amt, matched_txs = 0.0, []
 
-            days_rem = max(0, (current_win.end_date - today).days)
-            expiring = _is_expiring_soon(cadence, days_rem, remaining_amt, is_active)
+                cur_override = overrides_by_key.get((perk_id, current_win.period_key))
+                used_amt, source, manual_val, is_marked, manual_note = _resolve_window_usage(
+                    current_win, auto_amt, cur_override
+                )
+                remaining_amt = round(max(0.0, current_win.allowance - used_amt), 2)
+                usage_pct = (
+                    round(min(100.0, (used_amt / current_win.allowance) * 100.0), 1)
+                    if current_win.allowance > 0
+                    else 0.0
+                )
+                if remaining_amt <= 0.01:
+                    status = "used"
+                elif used_amt > 0.0:
+                    status = "partial"
+                else:
+                    status = "available"
 
-            # Compute full-cycle period breakdown and honest YTD redeemed in a single pass
-            full_cycle = list_full_cycle_periods(
-                cadence=cadence,
-                today=today,
-                amount=amount,
-                december_bonus_amount=dec_bonus,
-                renewal_month=ren_month,
-                renewal_day=ren_day,
-                multi_year_interval=interval,
-            )
-            cycle_type, cycle_label = _resolve_cycle_metadata(
-                cadence=cadence,
-                today=today,
-                current_win=current_win,
-                multi_year_interval=interval,
-            )
-            perk_ytd_redeemed = 0.0
-            cycle_used_total = 0.0
-            cycle_allowance_total = 0.0
-            cycle_periods_out: list[PerkCyclePeriodOut] = []
+                days_rem = max(0, (current_win.end_date - today).days)
+                expiring = _is_expiring_soon(cadence, days_rem, remaining_amt, is_active)
+                avail_for_card = remaining_amt
 
-            for win, short_lbl, is_future in full_cycle:
-                cycle_allowance_total += win.allowance
-                is_cur = win.period_key == current_win.period_key
+                # Compute full-cycle period breakdown and honest YTD redeemed in a single pass
+                full_cycle = list_full_cycle_periods(
+                    cadence=cadence,
+                    today=today,
+                    amount=amount,
+                    december_bonus_amount=dec_bonus,
+                    renewal_month=ren_month,
+                    renewal_day=ren_day,
+                    multi_year_interval=interval,
+                )
+                cycle_type, cycle_label = _resolve_cycle_metadata(
+                    cadence=cadence,
+                    today=today,
+                    current_win=current_win,
+                    multi_year_interval=interval,
+                )
+                perk_ytd_redeemed = 0.0
+                cycle_used_total = 0.0
+                cycle_allowance_total = 0.0
+                cycle_periods_out: list[PerkCyclePeriodOut] = []
 
-                if is_future:
+                for win, short_lbl, is_future in full_cycle:
+                    cycle_allowance_total += win.allowance
+                    is_cur = win.period_key == current_win.period_key
+
+                    if is_future:
+                        cycle_periods_out.append(
+                            PerkCyclePeriodOut(
+                                period_key=win.period_key,
+                                short_label=short_lbl,
+                                period_label=win.period_label,
+                                allowance=win.allowance,
+                                used_amount=0.0,
+                                status="future",
+                                is_current=False,
+                                is_future=True,
+                            )
+                        )
+                        continue
+
+                    if is_cur:
+                        win_used = used_amt
+                        ytd_win_used = used_amt
+                        # For multi_year perks, only count toward this year's ROI if redeemed this calendar year or marked manually.
+                        if cadence == "multi_year" and source == "auto":
+                            this_year_prefix = f"{today.year:04d}-"
+                            ytd_only = sum(
+                                m.credited_value for m in matched_txs if m.date.startswith(this_year_prefix)
+                            )
+                            ytd_win_used = round(min(win.allowance, ytd_only), 2)
+                        seg_status = status
+                    else:
+                        if tracking_mode == "hybrid" and acc_id and keywords:
+                            w_auto, _ = _match_transactions_for_window(
+                                card_txs, win, keywords, match_sign
+                            )
+                        else:
+                            w_auto = 0.0
+                        w_ov = overrides_by_key.get((perk_id, win.period_key))
+                        win_used, _, _, _, _ = _resolve_window_usage(win, w_auto, w_ov)
+                        ytd_win_used = win_used
+                        if (win.allowance - win_used) <= 0.01:
+                            seg_status = "used"
+                        elif win_used > 0.0:
+                            seg_status = "partial"
+                        else:
+                            seg_status = "missed"
+
+                    perk_ytd_redeemed += ytd_win_used
+                    cycle_used_total += win_used
                     cycle_periods_out.append(
                         PerkCyclePeriodOut(
                             period_key=win.period_key,
                             short_label=short_lbl,
                             period_label=win.period_label,
                             allowance=win.allowance,
-                            used_amount=0.0,
-                            status="future",
-                            is_current=False,
-                            is_future=True,
+                            used_amount=round(win_used, 2),
+                            status=seg_status,  # type: ignore[arg-type]
+                            is_current=is_cur,
+                            is_future=False,
                         )
                     )
-                    continue
 
-                if is_cur:
-                    win_used = used_amt
-                    ytd_win_used = used_amt
-                    # For multi_year perks, only count toward this year's ROI if redeemed this calendar year or marked manually.
-                    if cadence == "multi_year" and source == "auto":
-                        this_year_prefix = f"{today.year:04d}-"
-                        ytd_only = sum(
-                            m.credited_value for m in matched_txs if m.date.startswith(this_year_prefix)
-                        )
-                        ytd_win_used = round(min(win.allowance, ytd_only), 2)
-                    seg_status = status
+                perk_ytd_redeemed = round(perk_ytd_redeemed, 2)
+                cycle_used_total = round(cycle_used_total, 2)
+                cycle_allowance_total = round(cycle_allowance_total, 2)
+                cycle_pct = (
+                    round(min(100.0, (cycle_used_total / cycle_allowance_total) * 100.0), 1)
+                    if cycle_allowance_total > 0
+                    else 0.0
+                )
+                perk_period_pot = perk_annual_pot
+            else:
+                if period_mode == "year":
+                    full_cycle = _list_year_periods(
+                        cadence=cadence,
+                        target_year=range_start.year,
+                        today=today,
+                        amount=amount,
+                        december_bonus_amount=dec_bonus,
+                        renewal_month=ren_month,
+                        renewal_day=ren_day,
+                        multi_year_interval=interval,
+                    )
+                    clip_start: date | None = None
+                    clip_end: date | None = today
                 else:
+                    full_cycle = list_range_periods(
+                        cadence=cadence,
+                        range_start=range_start,
+                        range_end=range_end,
+                        today=today,
+                        amount=amount,
+                        december_bonus_amount=dec_bonus,
+                        renewal_month=ren_month,
+                        renewal_day=ren_day,
+                        multi_year_interval=interval,
+                    )
+                    clip_start = range_start
+                    clip_end = range_end
+
+                perk_ytd_redeemed = 0.0
+                cycle_used_total = 0.0
+                cycle_allowance_total = 0.0
+                cycle_periods_out = []
+                matched_by_id: dict[str, PerkMatchedTransactionOut] = {}
+                used_sources: set[str] = set()
+                evaluated_windows: list[
+                    tuple[
+                        PeriodWindow,
+                        bool,
+                        bool,
+                        float,
+                        float,
+                        str,
+                        float | None,
+                        bool,
+                        str,
+                    ]
+                ] = []
+
+                for win, short_lbl, is_future in full_cycle:
+                    cycle_allowance_total += win.allowance
+                    is_cur = (not is_future) and (win.start_date <= today <= win.end_date)
+
+                    if is_future:
+                        evaluated_windows.append(
+                            (win, True, False, 0.0, 0.0, "none", None, False, "")
+                        )
+                        cycle_periods_out.append(
+                            PerkCyclePeriodOut(
+                                period_key=win.period_key,
+                                short_label=short_lbl,
+                                period_label=win.period_label,
+                                allowance=win.allowance,
+                                used_amount=0.0,
+                                status="future",
+                                is_current=False,
+                                is_future=True,
+                            )
+                        )
+                        continue
+
                     if tracking_mode == "hybrid" and acc_id and keywords:
-                        w_auto, _ = _match_transactions_for_window(
-                            card_txs, win, keywords, match_sign
+                        w_auto, w_matched = _match_transactions_for_window(
+                            card_txs,
+                            win,
+                            keywords,
+                            match_sign,
+                            clip_start=clip_start,
+                            clip_end=clip_end,
                         )
                     else:
-                        w_auto = 0.0
-                    w_ov = overrides_by_key.get((perk_id, win.period_key))
-                    win_used, _, _, _, _ = _resolve_window_usage(win, w_auto, w_ov)
+                        w_auto, w_matched = 0.0, []
+
+                    raw_ov = overrides_by_key.get((perk_id, win.period_key))
+                    w_ov = _override_applies_to_scope(
+                        cadence, raw_ov, period_mode, range_start, range_end, today
+                    )
+                    win_used, w_source, w_manual, w_marked, w_note = _resolve_window_usage(
+                        win, w_auto, w_ov
+                    )
+                    if win_used > 0:
+                        used_sources.add(w_source)
+                    if w_source == "auto":
+                        for m in w_matched:
+                            matched_by_id[m.id] = m
+
                     ytd_win_used = win_used
-                    if (win.allowance - win_used) <= 0.01:
+                    if period_mode == "year" and cadence == "multi_year" and w_source == "auto":
+                        target_year_prefix = f"{range_start.year:04d}-"
+                        ytd_only = sum(
+                            m.credited_value for m in w_matched if m.date.startswith(target_year_prefix)
+                        )
+                        ytd_win_used = round(min(win.allowance, ytd_only), 2)
+
+                    if win.allowance > 0 and (win.allowance - win_used) <= 0.01:
                         seg_status = "used"
                     elif win_used > 0.0:
                         seg_status = "partial"
+                    elif is_cur:
+                        seg_status = "available"
                     else:
                         seg_status = "missed"
 
-                perk_ytd_redeemed += ytd_win_used
-                cycle_used_total += win_used
-                cycle_periods_out.append(
-                    PerkCyclePeriodOut(
-                        period_key=win.period_key,
-                        short_label=short_lbl,
-                        period_label=win.period_label,
-                        allowance=win.allowance,
-                        used_amount=round(win_used, 2),
-                        status=seg_status,  # type: ignore[arg-type]
-                        is_current=is_cur,
-                        is_future=False,
+                    perk_ytd_redeemed += ytd_win_used
+                    cycle_used_total += win_used
+                    evaluated_windows.append(
+                        (win, False, is_cur, win_used, w_auto, w_source, w_manual, w_marked, w_note)
                     )
+                    cycle_periods_out.append(
+                        PerkCyclePeriodOut(
+                            period_key=win.period_key,
+                            short_label=short_lbl,
+                            period_label=win.period_label,
+                            allowance=win.allowance,
+                            used_amount=round(win_used, 2),
+                            status=seg_status,  # type: ignore[arg-type]
+                            is_current=is_cur,
+                            is_future=False,
+                        )
+                    )
+
+                perk_ytd_redeemed = round(perk_ytd_redeemed, 2)
+                cycle_used_total = round(cycle_used_total, 2)
+                cycle_allowance_total = round(cycle_allowance_total, 2)
+                cycle_pct = (
+                    round(min(100.0, (cycle_used_total / cycle_allowance_total) * 100.0), 1)
+                    if cycle_allowance_total > 0
+                    else 0.0
                 )
 
-            perk_ytd_redeemed = round(perk_ytd_redeemed, 2)
-            cycle_used_total = round(cycle_used_total, 2)
-            cycle_allowance_total = round(cycle_allowance_total, 2)
-            cycle_pct = (
-                round(min(100.0, (cycle_used_total / cycle_allowance_total) * 100.0), 1)
-                if cycle_allowance_total > 0
-                else 0.0
-            )
-            perk_annual_pot = _annualized_perk_value(amount, cadence, dec_bonus, interval)
+                matched_txs = sorted(
+                    matched_by_id.values(), key=lambda m: (m.date, m.id), reverse=True
+                )
+
+                # Pick focus window: live current window if in range, else last non-future window, else first.
+                focus_entry = next((e for e in evaluated_windows if e[2]), None)
+                if focus_entry is None:
+                    non_future = [e for e in evaluated_windows if not e[1]]
+                    focus_entry = non_future[-1] if non_future else evaluated_windows[0]
+
+                (
+                    current_win,
+                    focus_is_future,
+                    focus_is_cur,
+                    focus_used,
+                    focus_auto,
+                    focus_source,
+                    focus_manual,
+                    focus_marked,
+                    focus_note,
+                ) = focus_entry
+
+                used_amt = focus_used
+                manual_val = focus_manual
+                is_marked = focus_marked
+                manual_note = focus_note
+
+                if len(evaluated_windows) == 1:
+                    auto_amt = focus_auto
+                    source = focus_source
+                    remaining_amt = round(max(0.0, current_win.allowance - focus_used), 2)
+                    usage_pct = (
+                        round(min(100.0, (focus_used / current_win.allowance) * 100.0), 1)
+                        if current_win.allowance > 0
+                        else 0.0
+                    )
+                    if (not focus_is_future) and current_win.allowance > 0 and remaining_amt <= 0.01:
+                        status = "used"
+                    elif focus_used > 0.0:
+                        status = "partial"
+                    else:
+                        status = "available"
+                else:
+                    auto_amt = round(sum(m.credited_value for m in matched_txs), 2)
+                    if cycle_used_total <= 0.0:
+                        source = "none"
+                    elif "manual" in used_sources and "auto" not in used_sources:
+                        source = "manual"
+                    elif "auto" in used_sources:
+                        source = "auto"
+                    else:
+                        source = "manual"
+                    remaining_amt = (
+                        round(max(0.0, current_win.allowance - focus_used), 2)
+                        if (not is_historical and focus_is_cur)
+                        else round(max(0.0, cycle_allowance_total - cycle_used_total), 2)
+                    )
+                    usage_pct = cycle_pct
+                    if cycle_allowance_total > 0 and (cycle_allowance_total - cycle_used_total) <= 0.01:
+                        status = "used"
+                    elif cycle_used_total > 0.0:
+                        status = "partial"
+                    else:
+                        status = "available"
+
+                if not is_historical and focus_is_cur:
+                    days_rem = max(0, (current_win.end_date - today).days)
+                    focus_rem = round(max(0.0, current_win.allowance - focus_used), 2)
+                    expiring = _is_expiring_soon(cadence, days_rem, focus_rem, is_active)
+                    avail_for_card = focus_rem
+                else:
+                    days_rem = 0
+                    expiring = False
+                    avail_for_card = 0.0
+
+                if period_mode == "year":
+                    cycle_type, cycle_label = _resolve_cycle_metadata(
+                        cadence=cadence,
+                        today=date(range_start.year, 12, 31),
+                        current_win=current_win,
+                        multi_year_interval=interval,
+                    )
+                    perk_period_pot = perk_annual_pot
+                else:
+                    if cadence == "annual_anniversary":
+                        cycle_type = "anniversary"
+                        cycle_label = (
+                            f"Billable Yr ({current_win.period_label})"
+                            if len(evaluated_windows) == 1
+                            else _format_range_label(range_start, range_end)
+                        )
+                    elif cadence == "multi_year":
+                        cycle_type = "multi_year"
+                        cycle_label = _format_range_label(range_start, range_end)
+                    else:
+                        cycle_type = "calendar"
+                        cycle_label = _format_range_label(range_start, range_end)
+                    perk_period_pot = cycle_allowance_total
 
             perk_out = CardPerkOut(
                 id=perk_id,
@@ -1271,10 +1928,12 @@ def build_perks_dashboard(
                     expiring_perks_all.append(perk_out)
                 card_ytd_redeemed += perk_ytd_redeemed
                 card_annual_potential += perk_annual_pot
-                card_available_now += remaining_amt
+                card_period_potential += perk_period_pot
+                card_available_now += avail_for_card
 
         card_ytd_redeemed = round(card_ytd_redeemed, 2)
         card_annual_potential = round(card_annual_potential, 2)
+        card_period_potential = round(card_period_potential, 2)
         card_available_now = round(card_available_now, 2)
         card_net = round(card_ytd_redeemed - card_fee, 2)
         fee_offset = round((card_ytd_redeemed / card_fee) * 100.0, 1) if card_fee > 0 else None
@@ -1300,6 +1959,7 @@ def build_perks_dashboard(
                 current_cycle_available=card_available_now,
                 ytd_redeemed=card_ytd_redeemed,
                 annual_potential=card_annual_potential,
+                period_potential=card_period_potential,
                 net_value=card_net,
                 fee_offset_percent=fee_offset,
                 perks=card_perks_out,
@@ -1309,6 +1969,7 @@ def build_perks_dashboard(
         total_annual_fees += card_fee
         total_ytd_redeemed += card_ytd_redeemed
         total_annual_potential += card_annual_potential
+        total_period_potential += card_period_potential
         total_available_now += card_available_now
 
     expiring_perks_all.sort(key=lambda p: (p.days_remaining, -p.remaining_amount, p.name))
@@ -1316,6 +1977,7 @@ def build_perks_dashboard(
     total_annual_fees = round(total_annual_fees, 2)
     total_ytd_redeemed = round(total_ytd_redeemed, 2)
     total_annual_potential = round(total_annual_potential, 2)
+    total_period_potential = round(total_period_potential, 2)
     total_available_now = round(total_available_now, 2)
     total_net_value = round(total_ytd_redeemed - total_annual_fees, 2)
     overall_offset = (
@@ -1327,9 +1989,15 @@ def build_perks_dashboard(
 
     return PerksDashboardResponse(
         as_of_date=today.isoformat(),
+        period_mode=period_mode,
+        start_date=range_start.isoformat(),
+        end_date=range_end.isoformat(),
+        is_historical=is_historical,
+        available_years=available_years,
         total_annual_fees=total_annual_fees,
         total_ytd_redeemed=total_ytd_redeemed,
         total_annual_potential=total_annual_potential,
+        total_period_potential=total_period_potential,
         total_net_value=total_net_value,
         overall_fee_offset_percent=overall_offset,
         total_available_now=total_available_now,
@@ -1616,6 +2284,17 @@ def delete_card_perk(conn: sqlite3.Connection, user_id: str, perk_id: str) -> No
         raise KeyError("Perk not found.")
 
 
+def _resolve_allowance_for_period_key(
+    cadence: str,
+    period_key: str,
+    amount: float,
+    december_bonus_amount: float = 0.0,
+) -> float:
+    if cadence == "monthly" and re.fullmatch(r"\d{4}-12", period_key):
+        return round(amount + december_bonus_amount, 2)
+    return round(amount, 2)
+
+
 def set_perk_usage(
     conn: sqlite3.Connection,
     user_id: str,
@@ -1636,16 +2315,25 @@ def set_perk_usage(
         raise KeyError("Perk not found.")
 
     today = as_of or date.today()
+    cadence = str(row["cadence"])
+    base_amount = float(row["amount"])
+    dec_bonus = float(row["december_bonus_amount"] or 0.0)
     current_win = resolve_current_period(
-        cadence=str(row["cadence"]),
+        cadence=cadence,
         today=today,
-        amount=float(row["amount"]),
-        december_bonus_amount=float(row["december_bonus_amount"] or 0.0),
+        amount=base_amount,
+        december_bonus_amount=dec_bonus,
         renewal_month=int(row["renewal_month"]),
         renewal_day=int(row["renewal_day"]),
         multi_year_interval=int(row["multi_year_interval"] or 4),
     )
     period_key = (payload.period_key or current_win.period_key).strip()
+    target_allowance = _resolve_allowance_for_period_key(
+        cadence=cadence,
+        period_key=period_key,
+        amount=base_amount,
+        december_bonus_amount=dec_bonus,
+    )
 
     if payload.clear_override:
         conn.execute(
@@ -1676,7 +2364,7 @@ def set_perk_usage(
     if payload.is_marked_used is not None:
         is_marked_used = 1 if payload.is_marked_used else 0
     elif manual_amount is not None:
-        is_marked_used = 1 if manual_amount >= current_win.allowance - 0.01 else 0
+        is_marked_used = 1 if manual_amount >= target_allowance - 0.01 else 0
     elif existing:
         is_marked_used = int(existing["is_marked_used"])
     else:

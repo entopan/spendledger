@@ -1114,11 +1114,13 @@ button:focus-visible {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
   color: var(--ink-muted);
   margin-right: 2px;
 }
 
 .date-preset-chip {
+  flex-shrink: 0;
   border: 1px solid var(--border-hairline);
   background: var(--bg-subtle);
   color: var(--ink-secondary);
@@ -1235,6 +1237,52 @@ button:focus-visible {
     grid-column: auto;
     justify-content: flex-end;
     padding-bottom: 6px;
+  }
+}
+
+.date-custom-grid-solo {
+  padding-top: 0;
+  border-top: none;
+}
+
+.date-active-row-solo {
+  padding-top: 0;
+  border-top: none;
+}
+
+.overview-date-bar {
+  margin-bottom: 16px;
+}
+
+.perks-date-bar {
+  margin-bottom: 14px;
+}
+
+.overview-grid.is-refetching,
+.perks-spatial-wrap.is-refetching {
+  opacity: 0.65;
+  transition: opacity 0.15s ease;
+}
+
+@media (max-width: 839px) {
+  .page-header .overview-period-segmented .segmented-btn {
+    flex: 1 1 auto;
+    white-space: nowrap;
+    padding: 7px 5px;
+    font-size: 12px;
+  }
+
+  .perks-date-bar {
+    padding: 8px 10px;
+  }
+
+  .perks-date-bar .date-presets-row {
+    gap: 5px;
+  }
+
+  .perks-date-bar .date-preset-chip {
+    padding: 5px 8.5px;
+    font-size: 12px;
   }
 }
 

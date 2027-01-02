@@ -3,6 +3,7 @@ import {
   ArrowDownRight,
   ArrowUpRight,
   Building2,
+  Calendar,
   ChevronDown,
   ChevronRight,
   Plus,
@@ -18,13 +19,17 @@ import type {
   PeriodKey,
   SummaryResponse,
 } from '../types/finance';
+import { formatReadableDateRange, formatTrendSpanLabel } from '../utils/dateRange';
 
 interface OverviewPageProps {
   summary: SummaryResponse | null;
   loading: boolean;
   period: PeriodKey;
+  customStartDate: string;
+  customEndDate: string;
   accountScope: AccountType | 'all';
   onChangePeriod: (p: PeriodKey) => void;
+  onChangeCustomRange: (startDate: string, endDate: string) => void;
   onChangeScope: (s: AccountType | 'all') => void;
   onDrillToCategory: (categoryId: string) => void;
   onDrillToAccount?: (accountId: string) => void;
@@ -36,14 +41,18 @@ const PERIOD_OPTIONS: { key: PeriodKey; label: string }[] = [
   { key: 'this_month', label: 'This Month' },
   { key: 'last_3_months', label: 'Last 3 Months' },
   { key: 'ytd', label: 'YTD' },
+  { key: 'custom', label: 'Custom' },
 ];
 
 export function OverviewPage({
   summary,
   loading,
   period,
+  customStartDate,
+  customEndDate,
   accountScope,
   onChangePeriod,
+  onChangeCustomRange,
   onChangeScope,
   onDrillToCategory,
   onDrillToIncome,
@@ -53,6 +62,42 @@ export function OverviewPage({
   const [hoveredIncomeSource, setHoveredIncomeSource] = useState<string | null>(null);
   const [spendingCategoriesOpen, setSpendingCategoriesOpen] = useState(false);
   const [incomeSourcesOpen, setIncomeSourcesOpen] = useState(false);
+  const [customPickerOpen, setCustomPickerOpen] = useState(false);
+  const [hasCustomizedRange, setHasCustomizedRange] = useState(false);
+
+  const customRangeLabel = useMemo(
+    () => formatReadableDateRange(customStartDate, customEndDate),
+    [customStartDate, customEndDate]
+  );
+
+  const handleSelectPeriod = (nextPeriod: PeriodKey) => {
+    if (nextPeriod === 'custom') {
+      if (period !== 'custom') {
+        if (!hasCustomizedRange && summary) {
+          onChangeCustomRange(summary.start_date, summary.end_date);
+        }
+        onChangePeriod('custom');
+        setCustomPickerOpen(true);
+      } else {
+        setCustomPickerOpen((open) => !open);
+      }
+      return;
+    }
+    setCustomPickerOpen(false);
+    onChangePeriod(nextPeriod);
+  };
+
+  const handleStartDateChange = (value: string) => {
+    setHasCustomizedRange(true);
+    const nextEnd = value && customEndDate && value > customEndDate ? value : customEndDate;
+    onChangeCustomRange(value, nextEnd);
+  };
+
+  const handleEndDateChange = (value: string) => {
+    setHasCustomizedRange(true);
+    const nextStart = value && customStartDate && value < customStartDate ? value : customStartDate;
+    onChangeCustomRange(nextStart, value);
+  };
 
   const dailyPace = useMemo(() => {
     if (!summary || summary.total_spend <= 0) return 0;
@@ -139,13 +184,17 @@ export function OverviewPage({
           <h1 className="page-title">Overview</h1>
           <p className="page-subtitle">
             {summary
-              ? `${summary.start_date} to ${summary.end_date} • ${summary.transaction_count} expenses`
+              ? `${formatReadableDateRange(summary.start_date, summary.end_date)} • ${summary.transaction_count} ${summary.transaction_count === 1 ? 'expense' : 'expenses'}`
               : 'Loading your spending summary…'}
           </p>
         </div>
 
         <div className="header-actions">
-          <div className="segmented" role="tablist" aria-label="Time period">
+          <div
+            className="segmented overview-period-segmented"
+            role="tablist"
+            aria-label="Time period"
+          >
             {PERIOD_OPTIONS.map((opt) => (
               <button
                 key={opt.key}
@@ -153,8 +202,9 @@ export function OverviewPage({
                 type="button"
                 role="tab"
                 aria-selected={period === opt.key}
+                aria-expanded={opt.key === 'custom' ? period === 'custom' && customPickerOpen : undefined}
                 className={`segmented-btn ${period === opt.key ? 'active' : ''}`}
-                onClick={() => onChangePeriod(opt.key)}
+                onClick={() => handleSelectPeriod(opt.key)}
               >
                 {opt.label}
               </button>
@@ -163,12 +213,75 @@ export function OverviewPage({
         </div>
       </div>
 
-      {loading || !summary ? (
+      {period === 'custom' && (
+        <div className="date-range-bar overview-date-bar">
+          {customPickerOpen ? (
+            <div className="date-custom-grid date-custom-grid-solo">
+              <label className="date-field">
+                <span className="date-field-label">From</span>
+                <input
+                  id="overview-start-date"
+                  type="date"
+                  className="input date-input tabular"
+                  value={customStartDate}
+                  max={customEndDate || undefined}
+                  onChange={(e) => handleStartDateChange(e.target.value)}
+                />
+              </label>
+              <label className="date-field">
+                <span className="date-field-label">To</span>
+                <input
+                  id="overview-end-date"
+                  type="date"
+                  className="input date-input tabular"
+                  value={customEndDate}
+                  min={customStartDate || undefined}
+                  onChange={(e) => handleEndDateChange(e.target.value)}
+                />
+              </label>
+              <div className="date-custom-footer">
+                <span className="tabular">
+                  {customRangeLabel || 'Pick a start and/or end date'}
+                </span>
+                <div className="date-active-actions">
+                  <button
+                    id="overview-custom-done-btn"
+                    type="button"
+                    className="date-link-btn"
+                    onClick={() => setCustomPickerOpen(false)}
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="date-active-row date-active-row-solo">
+              <span className="date-active-label tabular">
+                <Calendar size={14} aria-hidden="true" />
+                {customRangeLabel || 'Select a custom range'}
+              </span>
+              <span className="date-active-actions">
+                <button
+                  id="overview-edit-custom-dates-btn"
+                  type="button"
+                  className="date-link-btn"
+                  onClick={() => setCustomPickerOpen(true)}
+                >
+                  Edit
+                </button>
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {!summary ? (
         <div className="card" style={{ padding: 40, textAlign: 'center', color: 'var(--ink-muted)' }}>
           Loading spending summary…
         </div>
       ) : (
-        <div className="overview-grid">
+        <div className={`overview-grid ${loading ? 'is-refetching' : ''}`}>
           {/* Hero Total Spending Card (with collapsible By Category inside) */}
           <div className="card hero-card" id="overview-spending-card">
             <div className="hero-top">
@@ -619,7 +732,11 @@ export function OverviewPage({
           <div className="card">
             <div className="card-header">
               <h2 className="card-title">6-Month Trend</h2>
-              <span className="card-meta">Monthly total</span>
+              <span className="card-meta">
+                {period === 'custom'
+                  ? formatTrendSpanLabel(summary.monthly_trend)
+                  : 'Monthly total'}
+              </span>
             </div>
             <MonthlyBarChart items={summary.monthly_trend} />
           </div>

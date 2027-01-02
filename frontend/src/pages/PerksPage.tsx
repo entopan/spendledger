@@ -23,9 +23,16 @@ import type {
   Institution,
   PerkCadence,
   PerkCyclePeriod,
+  PerkPeriodMode,
   PerksDashboardResponse,
+  PerksQueryParams,
   PerkTrackingMode,
 } from '../types/finance';
+import {
+  formatReadableDateRange,
+  getCurrentYearStartIso,
+  getTodayLocalIso,
+} from '../utils/dateRange';
 
 interface PerksPageProps {
   institutions: Institution[];
@@ -113,8 +120,17 @@ export function PerksPage({
   const [dashboard, setDashboard] = useState<PerksDashboardResponse | null>(null);
   const [templates, setTemplates] = useState<CardPerkTemplate[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busyPerkId, setBusyPerkId] = useState<string | null>(null);
+
+  // Date range / year selection state (YTD, 2026, 2025, ..., Custom)
+  const [dateMode, setDateMode] = useState<PerkPeriodMode>('ytd');
+  const [selectedYear, setSelectedYear] = useState<number>(() => new Date().getFullYear() - 1);
+  const [customStartDate, setCustomStartDate] = useState<string>(() => getCurrentYearStartIso());
+  const [customEndDate, setCustomEndDate] = useState<string>(() => getTodayLocalIso());
+  const [customPickerOpen, setCustomPickerOpen] = useState(false);
+  const [hasCustomizedRange, setHasCustomizedRange] = useState(false);
 
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
@@ -122,6 +138,8 @@ export function PerksPage({
   const carouselRef = useRef<HTMLDivElement | null>(null);
   const snapTimerRef = useRef<number | null>(null);
   const programmaticScrollRef = useRef(false);
+  const loadSeqRef = useRef(0);
+  const templatesLoadedRef = useRef(false);
 
   // Add Card modal
   const [addCardOpen, setAddCardOpen] = useState(false);
@@ -181,10 +199,87 @@ export function PerksPage({
     [institutions]
   );
 
+  const activeQuery = useMemo<PerksQueryParams | undefined>(() => {
+    if (dateMode === 'year') {
+      return { year: selectedYear };
+    }
+    if (dateMode === 'custom') {
+      if (!customStartDate && !customEndDate) return undefined;
+      if (customStartDate && customEndDate && customStartDate > customEndDate) return undefined;
+      return {
+        start_date: customStartDate || undefined,
+        end_date: customEndDate || undefined,
+      };
+    }
+    return undefined;
+  }, [dateMode, selectedYear, customStartDate, customEndDate]);
+
+  const [defaultYearOptions] = useState<number[]>(() => {
+    const y = new Date().getFullYear();
+    return [y - 1, y - 2, y - 3].filter((yr) => yr >= 2000);
+  });
+
+  const yearOptions = useMemo(() => {
+    if (dashboard?.available_years && dashboard.available_years.length > 0) {
+      return dashboard.available_years;
+    }
+    return defaultYearOptions;
+  }, [dashboard, defaultYearOptions]);
+
+  const customRangeLabel = useMemo(
+    () => formatReadableDateRange(customStartDate, customEndDate),
+    [customStartDate, customEndDate]
+  );
+
+  const handleSelectYtd = () => {
+    setDateMode('ytd');
+    setCustomPickerOpen(false);
+  };
+
+  const handleSelectYear = (yr: number) => {
+    setDateMode('year');
+    setSelectedYear(yr);
+    setCustomPickerOpen(false);
+  };
+
+  const handleToggleCustom = () => {
+    if (dateMode !== 'custom') {
+      if (!hasCustomizedRange && dashboard?.start_date && dashboard?.end_date) {
+        setCustomStartDate(dashboard.start_date);
+        setCustomEndDate(dashboard.end_date);
+      }
+      setDateMode('custom');
+      setCustomPickerOpen(true);
+    } else {
+      setCustomPickerOpen((open) => !open);
+    }
+  };
+
+  const handleCustomStartChange = (value: string) => {
+    setHasCustomizedRange(true);
+    setCustomStartDate(value);
+    if (value && customEndDate && value > customEndDate) {
+      setCustomEndDate(value);
+    }
+  };
+
+  const handleCustomEndChange = (value: string) => {
+    setHasCustomizedRange(true);
+    setCustomEndDate(value);
+    if (value && customStartDate && value < customStartDate) {
+      setCustomStartDate(value);
+    }
+  };
+
   const applyDashboard = useCallback(
     (next: PerksDashboardResponse, focusCardId?: string) => {
       setDashboard(next);
-      onDataLoaded?.(next);
+      if (next.period_mode === 'ytd') {
+        onDataLoaded?.(next);
+      }
+      if (next.is_historical) {
+        setStatusFilter((prev) => (prev === 'expiring' ? 'all' : prev));
+      }
       setSelectedCardId((prev) => {
         if (focusCardId && next.cards.some((c) => c.id === focusCardId)) return focusCardId;
         if (prev && next.cards.some((c) => c.id === prev)) return prev;
@@ -195,17 +290,40 @@ export function PerksPage({
   );
 
   const loadData = useCallback(async () => {
+    if (dateMode === 'custom') {
+      if (!customStartDate && !customEndDate) return;
+      if (customStartDate && customEndDate && customStartDate > customEndDate) return;
+    }
+    const seq = ++loadSeqRef.current;
     setError(null);
+    if (templatesLoadedRef.current) {
+      setRefreshing(true);
+    }
     try {
-      const [dash, tpls] = await Promise.all([api.getPerks(), api.getPerkTemplates()]);
-      applyDashboard(dash);
-      setTemplates(tpls);
+      if (!templatesLoadedRef.current) {
+        const [dash, tpls] = await Promise.all([
+          api.getPerks(activeQuery),
+          api.getPerkTemplates(),
+        ]);
+        if (seq !== loadSeqRef.current) return;
+        templatesLoadedRef.current = true;
+        setTemplates(tpls);
+        applyDashboard(dash);
+      } else {
+        const dash = await api.getPerks(activeQuery);
+        if (seq !== loadSeqRef.current) return;
+        applyDashboard(dash);
+      }
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setError(err instanceof Error ? err.message : 'Failed to load credit card perks.');
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
-  }, [applyDashboard]);
+  }, [activeQuery, applyDashboard, customEndDate, customStartDate, dateMode]);
 
   useEffect(() => {
     void loadData();
@@ -297,14 +415,17 @@ export function PerksPage({
     const existingIds = new Set(dashboard?.cards.map((c) => c.id) ?? []);
     try {
       const fee = Math.max(0, Number.parseFloat(newCardFee || '0') || 0);
-      const next = await api.createPerkCard({
-        template_id: selectedTemplateId,
-        card_name: newCardName.trim() || undefined,
-        account_id: newCardAccountId || null,
-        annual_fee: fee,
-        renewal_month: newCardRenewalMonth,
-        renewal_day: newCardRenewalDay,
-      });
+      const next = await api.createPerkCard(
+        {
+          template_id: selectedTemplateId,
+          card_name: newCardName.trim() || undefined,
+          account_id: newCardAccountId || null,
+          annual_fee: fee,
+          renewal_month: newCardRenewalMonth,
+          renewal_day: newCardRenewalDay,
+        },
+        activeQuery
+      );
       const added = next.cards.find((c) => !existingIds.has(c.id));
       applyDashboard(next, added?.id);
       setAddCardOpen(false);
@@ -333,14 +454,18 @@ export function PerksPage({
     setEditCardError(null);
     try {
       const fee = Math.max(0, Number.parseFloat(editCardFee || '0') || 0);
-      const next = await api.updatePerkCard(editingCard.id, {
-        card_name: editCardName.trim() || editingCard.card_name,
-        annual_fee: fee,
-        account_id: editCardAccountId || null,
-        clear_account: !editCardAccountId,
-        renewal_month: editCardRenewalMonth,
-        renewal_day: editCardRenewalDay,
-      });
+      const next = await api.updatePerkCard(
+        editingCard.id,
+        {
+          card_name: editCardName.trim() || editingCard.card_name,
+          annual_fee: fee,
+          account_id: editCardAccountId || null,
+          clear_account: !editCardAccountId,
+          renewal_month: editCardRenewalMonth,
+          renewal_day: editCardRenewalDay,
+        },
+        activeQuery
+      );
       applyDashboard(next, editingCard.id);
       setEditingCard(null);
       onNotify(`Updated ${editCardName.trim() || editingCard.card_name}.`);
@@ -358,7 +483,7 @@ export function PerksPage({
     if (!confirmed) return;
     setEditCardSaving(true);
     try {
-      const next = await api.deletePerkCard(card.id);
+      const next = await api.deletePerkCard(card.id, activeQuery);
       applyDashboard(next);
       setEditingCard(null);
       onNotify(`Removed ${card.card_name} from Perks.`);
@@ -395,15 +520,19 @@ export function PerksPage({
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean);
-      const next = await api.createCardPerk(addingPerkForCard.id, {
-        name: newPerkName.trim(),
-        description: newPerkDesc.trim(),
-        amount: amt,
-        cadence: newPerkCadence,
-        tracking_mode: newPerkMode,
-        match_keywords: kws,
-        match_sign: 'credit',
-      });
+      const next = await api.createCardPerk(
+        addingPerkForCard.id,
+        {
+          name: newPerkName.trim(),
+          description: newPerkDesc.trim(),
+          amount: amt,
+          cadence: newPerkCadence,
+          tracking_mode: newPerkMode,
+          match_keywords: kws,
+          match_sign: 'credit',
+        },
+        activeQuery
+      );
       applyDashboard(next, addingPerkForCard.id);
       setAddingPerkForCard(null);
       onNotify(`Added "${newPerkName.trim()}" to ${addingPerkForCard.card_name}.`);
@@ -450,17 +579,25 @@ export function PerksPage({
     setBusyPerkId(perk.id);
     try {
       if (perk.usage_source === 'manual' && perk.status === 'used') {
-        const next = await api.setPerkUsage(perk.id, {
-          period_key: perk.period_key,
-          clear_override: true,
-        });
+        const next = await api.setPerkUsage(
+          perk.id,
+          {
+            period_key: perk.period_key,
+            clear_override: true,
+          },
+          activeQuery
+        );
         applyDashboard(next);
         onNotify(`Reset "${perk.name}" for ${perk.period_label}.`);
       } else {
-        const next = await api.setPerkUsage(perk.id, {
-          period_key: perk.period_key,
-          is_marked_used: true,
-        });
+        const next = await api.setPerkUsage(
+          perk.id,
+          {
+            period_key: perk.period_key,
+            is_marked_used: true,
+          },
+          activeQuery
+        );
         applyDashboard(next);
         onNotify(
           `Marked "${perk.name}" used (${formatCurrency(perk.allowance)}) for ${perk.period_label}.`
@@ -487,11 +624,15 @@ export function PerksPage({
     setPerkSheetSaving(true);
     setPerkSheetError(null);
     try {
-      const next = await api.setPerkUsage(activePerk.id, {
-        period_key: targetKey,
-        manual_amount: amt,
-        note: usageNoteInput.trim(),
-      });
+      const next = await api.setPerkUsage(
+        activePerk.id,
+        {
+          period_key: targetKey,
+          manual_amount: amt,
+          note: usageNoteInput.trim(),
+        },
+        activeQuery
+      );
       applyDashboard(next);
       setActivePerk(null);
       onNotify(`Logged ${formatCurrency(Math.min(amt, targetMax))} for "${activePerk.name}" (${targetLbl}).`);
@@ -508,10 +649,14 @@ export function PerksPage({
     setPerkSheetSaving(true);
     setPerkSheetError(null);
     try {
-      const next = await api.setPerkUsage(activePerk.id, {
-        period_key: targetKey,
-        clear_override: true,
-      });
+      const next = await api.setPerkUsage(
+        activePerk.id,
+        {
+          period_key: targetKey,
+          clear_override: true,
+        },
+        activeQuery
+      );
       applyDashboard(next);
       setActivePerk(null);
       onNotify(`Cleared manual override for "${activePerk.name}".`);
@@ -537,15 +682,19 @@ export function PerksPage({
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean);
-      const next = await api.updateCardPerk(activePerk.id, {
-        name: editPerkName.trim(),
-        description: editPerkDesc.trim(),
-        amount: amt,
-        cadence: editPerkCadence,
-        tracking_mode: editPerkTracking,
-        match_keywords: kws,
-        is_active: editPerkActive,
-      });
+      const next = await api.updateCardPerk(
+        activePerk.id,
+        {
+          name: editPerkName.trim(),
+          description: editPerkDesc.trim(),
+          amount: amt,
+          cadence: editPerkCadence,
+          tracking_mode: editPerkTracking,
+          match_keywords: kws,
+          is_active: editPerkActive,
+        },
+        activeQuery
+      );
       applyDashboard(next);
       setActivePerk(null);
       onNotify(`Saved settings for "${editPerkName.trim()}".`);
@@ -562,7 +711,7 @@ export function PerksPage({
     if (!confirmed) return;
     setPerkSheetSaving(true);
     try {
-      const next = await api.deleteCardPerk(activePerk.id);
+      const next = await api.deleteCardPerk(activePerk.id, activeQuery);
       applyDashboard(next);
       setActivePerk(null);
       onNotify(`Deleted "${activePerk.name}".`);
@@ -615,11 +764,12 @@ export function PerksPage({
       );
     }
 
-    if (segs.length <= 4) {
+    if (segs.length <= 4 || (perk.cadence !== 'monthly' && segs.length <= 8)) {
+      const blockCols = Math.min(4, segs.length);
       return (
         <div
           className="perk-cycle-blocks"
-          style={{ gridTemplateColumns: `repeat(${segs.length}, minmax(0, 1fr))` }}
+          style={{ gridTemplateColumns: `repeat(${blockCols}, minmax(0, 1fr))` }}
         >
           {segs.map((seg) => {
             const isSelected = interactive ? interactive.selectedKey === seg.period_key : false;
@@ -665,9 +815,13 @@ export function PerksPage({
       );
     }
 
-    // Monthly (12 periods) compact strip
+    // Monthly (or >8 periods) compact micro-bar strip
+    const monthCols = Math.min(12, segs.length);
     return (
-      <div className="perk-cycle-months">
+      <div
+        className="perk-cycle-months"
+        style={{ gridTemplateColumns: `repeat(${monthCols}, minmax(0, 1fr))` }}
+      >
         {segs.map((seg) => {
           const isSelected = interactive ? interactive.selectedKey === seg.period_key : false;
           const segState =
@@ -719,14 +873,44 @@ export function PerksPage({
     .reduce((sum, p) => sum + p.remaining_amount, 0);
   const showHiddenForSelected = selectedCard ? Boolean(expandedHiddenCards[selectedCard.id]) : false;
 
+  const isHistoricalView = Boolean(dashboard?.is_historical);
+  const periodRedeemedLabel =
+    dateMode === 'year'
+      ? `${selectedYear} Redeemed`
+      : dateMode === 'custom'
+        ? 'Range Redeemed'
+        : 'Whole-Cycle Redeemed';
+  const periodUsedLabel =
+    dateMode === 'year'
+      ? `${selectedYear} Used`
+      : dateMode === 'custom'
+        ? 'Range Used'
+        : 'Cycle Used';
+  const selectedCardPotential = selectedCard
+    ? selectedCard.period_potential > 0
+      ? selectedCard.period_potential
+      : selectedCard.annual_potential
+    : 0;
+  const selectedCardUnused = selectedCard
+    ? Math.max(0, selectedCardPotential - selectedCard.ytd_redeemed)
+    : 0;
+  const headerSubtitle =
+    dateMode === 'year'
+      ? `${selectedYear} credit summary · Select a card below`
+      : dateMode === 'custom'
+        ? `${
+            (dashboard?.period_mode === 'custom' && dashboard.start_date && dashboard.end_date
+              ? formatReadableDateRange(dashboard.start_date, dashboard.end_date)
+              : customRangeLabel) || 'Custom date range'
+          } · Select a card below`
+        : 'Whole-cycle credit tracking · Select a card below';
+
   return (
     <section>
       <div className="page-header">
         <div>
           <h1 className="page-title">Card Perks</h1>
-          <p className="page-subtitle">
-            Whole-cycle credit tracking · Select a card below
-          </p>
+          <p className="page-subtitle">{headerSubtitle}</p>
         </div>
 
         <button
@@ -740,11 +924,134 @@ export function PerksPage({
         </button>
       </div>
 
-      {loading ? (
+      {/* Perks Period & Custom Date Range Bar (YTD, 2026, 2025, ..., Custom) */}
+      {dashboard && dashboard.cards.length > 0 && (
+        <div className="date-range-bar perks-date-bar">
+          <div
+            className="date-presets-row swipe-presets-scroll"
+            role="group"
+            aria-label="Perks date range"
+          >
+            <span className="date-presets-icon" aria-hidden="true">
+              <Calendar size={14} />
+            </span>
+            <button
+              id="perks-date-ytd"
+              type="button"
+              className={`date-preset-chip ${dateMode === 'ytd' ? 'active' : ''}`}
+              aria-pressed={dateMode === 'ytd'}
+              onClick={handleSelectYtd}
+            >
+              YTD
+            </button>
+            {yearOptions.map((yr) => (
+              <button
+                key={yr}
+                id={`perks-date-year-${yr}`}
+                type="button"
+                className={`date-preset-chip tabular ${
+                  dateMode === 'year' && selectedYear === yr ? 'active' : ''
+                }`}
+                aria-pressed={dateMode === 'year' && selectedYear === yr}
+                onClick={() => handleSelectYear(yr)}
+              >
+                {yr}
+              </button>
+            ))}
+            <button
+              id="perks-date-custom"
+              type="button"
+              className={`date-preset-chip ${dateMode === 'custom' ? 'active' : ''}`}
+              aria-expanded={dateMode === 'custom' && customPickerOpen}
+              onClick={handleToggleCustom}
+            >
+              Custom
+            </button>
+          </div>
+
+          {dateMode === 'custom' && customPickerOpen ? (
+            <div className="date-custom-grid">
+              <label className="date-field">
+                <span className="date-field-label">From</span>
+                <input
+                  id="perks-start-date"
+                  type="date"
+                  className="input date-input tabular"
+                  value={customStartDate}
+                  max={customEndDate || undefined}
+                  onChange={(e) => handleCustomStartChange(e.target.value)}
+                />
+              </label>
+              <label className="date-field">
+                <span className="date-field-label">To</span>
+                <input
+                  id="perks-end-date"
+                  type="date"
+                  className="input date-input tabular"
+                  value={customEndDate}
+                  min={customStartDate || undefined}
+                  onChange={(e) => handleCustomEndChange(e.target.value)}
+                />
+              </label>
+              <div className="date-custom-footer">
+                <span className="tabular">
+                  {customRangeLabel || 'Pick a start and end date'}
+                </span>
+                <div className="date-active-actions">
+                  <button
+                    id="perks-reset-ytd-btn"
+                    type="button"
+                    className="date-link-btn"
+                    onClick={handleSelectYtd}
+                  >
+                    Reset to YTD
+                  </button>
+                  <button
+                    id="perks-custom-done-btn"
+                    type="button"
+                    className="date-link-btn"
+                    onClick={() => setCustomPickerOpen(false)}
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            dateMode === 'custom' && (
+              <div className="date-active-row">
+                <span className="date-active-label tabular">
+                  {customRangeLabel || 'Select a custom range'}
+                </span>
+                <span className="date-active-actions">
+                  <button
+                    id="perks-edit-custom-dates-btn"
+                    type="button"
+                    className="date-link-btn"
+                    onClick={() => setCustomPickerOpen(true)}
+                  >
+                    Edit
+                  </button>
+                  <button
+                    id="perks-active-reset-ytd-btn"
+                    type="button"
+                    className="date-link-btn"
+                    onClick={handleSelectYtd}
+                  >
+                    Reset
+                  </button>
+                </span>
+              </div>
+            )
+          )}
+        </div>
+      )}
+
+      {loading && !dashboard ? (
         <div className="card" style={{ padding: 36, textAlign: 'center', color: 'var(--ink-muted)' }}>
           Loading credit card perks…
         </div>
-      ) : error ? (
+      ) : error && !dashboard ? (
         <div className="card" style={{ padding: 28, textAlign: 'center' }}>
           <p style={{ color: 'var(--danger)', marginBottom: 12 }}>{error}</p>
           <button type="button" className="btn btn-secondary btn-sm" onClick={() => void loadData()}>
@@ -795,7 +1102,13 @@ export function PerksPage({
           </div>
         </div>
       ) : (
-        <div className="perks-spatial-wrap">
+        <div className={`perks-spatial-wrap ${refreshing ? 'is-refetching' : ''}`}>
+          {error && (
+            <div className="perk-error-box" style={{ marginBottom: 4 }}>
+              {error}
+            </div>
+          )}
+
           {/* Quick-Jump Card Chips (Mobile) */}
           {dashboard.cards.length > 1 && (
             <div className="spatial-card-chips" role="tablist" aria-label="Select credit card">
@@ -863,7 +1176,7 @@ export function PerksPage({
                     <div className="wallet-pass-bottom">
                       <div className="wallet-pass-metrics">
                         <div>
-                          <div className="wallet-pass-metric-lbl">Whole-Cycle Redeemed</div>
+                          <div className="wallet-pass-metric-lbl">{periodRedeemedLabel}</div>
                           <div className="wallet-pass-amount tabular">
                             {formatPerkMoney(card.ytd_redeemed)}
                             {card.annual_fee > 0 && (
@@ -918,7 +1231,7 @@ export function PerksPage({
                   <Plus size={16} />
                 </span>
                 <strong>Add Card</strong>
-                <span>2026 Presets</span>
+                <span>Card Presets</span>
               </button>
             </div>
           </div>
@@ -991,19 +1304,27 @@ export function PerksPage({
 
                 <div className="selected-card-stats-grid tabular">
                   <div>
-                    <span className="selected-stat-lbl">Cycle Used</span>
+                    <span className="selected-stat-lbl">{periodUsedLabel}</span>
                     <div className="selected-stat-val">
                       {formatPerkMoney(selectedCard.ytd_redeemed)}
                       <span className="selected-stat-sub">
                         {' '}
-                        / {formatPerkMoney(selectedCard.annual_potential)}
+                        / {formatPerkMoney(selectedCardPotential)}
                       </span>
                     </div>
                   </div>
                   <div>
-                    <span className="selected-stat-lbl">Open Now</span>
-                    <div className="selected-stat-val perk-val-credit">
-                      {formatPerkMoney(selectedCard.current_cycle_available)}
+                    <span className="selected-stat-lbl">
+                      {isHistoricalView ? 'Unused' : 'Open Now'}
+                    </span>
+                    <div
+                      className={`selected-stat-val ${
+                        isHistoricalView ? '' : 'perk-val-credit'
+                      }`}
+                    >
+                      {formatPerkMoney(
+                        isHistoricalView ? selectedCardUnused : selectedCard.current_cycle_available
+                      )}
                     </div>
                   </div>
                   <div>
@@ -1063,12 +1384,18 @@ export function PerksPage({
               <div className="perks-filter-strip">
                 <div className="segmented" role="tablist" aria-label="Filter perk status">
                   {(
-                    [
-                      ['all', `All (${selectedActivePerks.length})`],
-                      ['available', `Open (${selectedAvailableCount})`],
-                      ['expiring', `Expiring (${selectedCard.expiring_soon_count})`],
-                      ['used', `Used (${selectedCard.used_perk_count})`],
-                    ] as [StatusFilter, string][]
+                    (isHistoricalView
+                      ? [
+                          ['all', `All (${selectedActivePerks.length})`],
+                          ['available', `Unused (${selectedAvailableCount})`],
+                          ['used', `Used (${selectedCard.used_perk_count})`],
+                        ]
+                      : [
+                          ['all', `All (${selectedActivePerks.length})`],
+                          ['available', `Open (${selectedAvailableCount})`],
+                          ['expiring', `Expiring (${selectedCard.expiring_soon_count})`],
+                          ['used', `Used (${selectedCard.used_perk_count})`],
+                        ]) as [StatusFilter, string][]
                   ).map(([key, label]) => (
                     <button
                       key={key}
@@ -1123,6 +1450,8 @@ export function PerksPage({
                             : 'Calendar Yr';
                       const curPeriodShort =
                         periods.find((s) => s.is_current)?.short_label || 'Used';
+                      const isMultiPeriodNonYtd =
+                        dashboard.period_mode !== 'ytd' && periods.length > 1;
 
                       return (
                         <div
@@ -1164,9 +1493,11 @@ export function PerksPage({
 
                               <div className="perk-row-meta">
                                 <span className="tabular perk-current-window">
-                                  {periods.length > 1
-                                    ? `${perk.period_label}: ${formatPerkMoney(perk.used_amount)}/${formatPerkMoney(perk.allowance)}`
-                                    : perk.period_label}
+                                  {isMultiPeriodNonYtd
+                                    ? perk.cycle_label
+                                    : periods.length > 1
+                                      ? `${perk.period_label}: ${formatPerkMoney(perk.used_amount)}/${formatPerkMoney(perk.allowance)}`
+                                      : perk.period_label}
                                 </span>
                                 {perk.usage_source === 'auto' && firstMatch && (
                                   <span className="perk-match-chip">
@@ -1207,7 +1538,26 @@ export function PerksPage({
                               </div>
 
                               <div className="perk-row-action">
-                                {perk.status === 'used' && perk.usage_source === 'auto' ? (
+                                {isMultiPeriodNonYtd ? (
+                                  perk.status === 'used' ? (
+                                    <span className="pill pill-verified">
+                                      {perk.usage_source === 'auto' ? 'Auto-Used ✓' : 'Used ✓'}
+                                    </span>
+                                  ) : (
+                                    <button
+                                      id={`perk-quick-log-${perk.id}`}
+                                      type="button"
+                                      className="btn btn-secondary btn-sm perk-toggle-btn"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        openPerkDetail(perk);
+                                      }}
+                                    >
+                                      <Pencil size={11} />
+                                      <span>Log</span>
+                                    </button>
+                                  )
+                                ) : perk.status === 'used' && perk.usage_source === 'auto' ? (
                                   <span className="pill pill-verified">Auto-Used ✓</span>
                                 ) : perk.status === 'used' && perk.usage_source === 'manual' ? (
                                   <button
@@ -1817,21 +2167,43 @@ export function PerksPage({
 
             <div className="perk-detail-summary">
               <div>
-                <div className="card-meta">Whole Cycle Used</div>
+                <div className="card-meta">
+                  {dateMode === 'custom'
+                    ? 'Range Used'
+                    : dateMode === 'year'
+                      ? `${selectedYear} Used`
+                      : 'Whole Cycle Used'}
+                </div>
                 <div className="perk-detail-big tabular">
                   {formatPerkMoney(activePerk.cycle_used)}{' '}
                   <span>/ {formatPerkMoney(activePerk.cycle_total || activePerk.annual_potential)}</span>
                 </div>
               </div>
-              <div style={{ textAlign: 'right' }}>
-                <div className="card-meta">Current ({activePerk.period_label})</div>
-                <div className="perk-detail-ytd tabular">
-                  {formatPerkMoney(activePerk.used_amount)}{' '}
-                  <span style={{ fontWeight: 500, color: 'var(--ink-muted)', fontSize: 13 }}>
-                    / {formatPerkMoney(activePerk.allowance)}
-                  </span>
-                </div>
-              </div>
+              {(() => {
+                const activeSeg = activePerk.cycle_periods?.find(
+                  (s) => s.period_key === (usagePeriodKey || activePerk.period_key)
+                );
+                const segLabel =
+                  activeSeg?.period_label || usagePeriodLabel || activePerk.period_label;
+                const segUsed = activeSeg ? activeSeg.used_amount : activePerk.used_amount;
+                const segAllow = activeSeg ? activeSeg.allowance : activePerk.allowance;
+                const segHeading =
+                  activeSeg?.is_current ||
+                  (dateMode === 'ytd' && segLabel === activePerk.period_label)
+                    ? `Current (${segLabel})`
+                    : `Period (${segLabel})`;
+                return (
+                  <div style={{ textAlign: 'right' }}>
+                    <div className="card-meta">{segHeading}</div>
+                    <div className="perk-detail-ytd tabular">
+                      {formatPerkMoney(segUsed)}{' '}
+                      <span style={{ fontWeight: 500, color: 'var(--ink-muted)', fontSize: 13 }}>
+                        / {formatPerkMoney(segAllow)}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
 
             {(activePerk.cycle_periods?.length ?? 0) > 1 && (

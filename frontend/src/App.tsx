@@ -33,6 +33,7 @@ import {
   hydrateSessionProofFromOpenTabs,
   subscribeDeviceSessionChannel,
 } from './utils/deviceSession';
+import { getCurrentMonthStartIso, getTodayLocalIso } from './utils/dateRange';
 import {
   DEFAULT_REVIEW_PREFERENCES,
   resolveSwipeDateWindow,
@@ -87,6 +88,8 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [period, setPeriod] = useState<PeriodKey>('this_month');
+  const [customStartDate, setCustomStartDate] = useState<string>(() => getCurrentMonthStartIso());
+  const [customEndDate, setCustomEndDate] = useState<string>(() => getTodayLocalIso());
   const [accountScope, setAccountScope] = useState<AccountType | 'all'>('all');
 
   const [configStatus, setConfigStatus] = useState<AppConfigStatus | null>(null);
@@ -434,17 +437,27 @@ export default function App() {
   }, []);
 
   const loadSummary = useCallback(async () => {
+    if (period === 'custom') {
+      if (!customStartDate && !customEndDate) return;
+      if (customStartDate && customEndDate && customStartDate > customEndDate) return;
+    }
     setLoadingSummary(true);
     try {
       const data = await api.getSummary(
         period,
-        accountScope === 'all' ? undefined : accountScope
+        accountScope === 'all' ? undefined : accountScope,
+        period === 'custom'
+          ? {
+              startDate: customStartDate || undefined,
+              endDate: customEndDate || undefined,
+            }
+          : undefined
       );
       setSummary(data);
     } finally {
       setLoadingSummary(false);
     }
-  }, [period, accountScope]);
+  }, [period, accountScope, customStartDate, customEndDate]);
 
   useEffect(() => {
     if (!isUnlocked) return;
@@ -800,8 +813,14 @@ export default function App() {
             summary={summary}
             loading={loadingSummary}
             period={period}
+            customStartDate={customStartDate}
+            customEndDate={customEndDate}
             accountScope={accountScope}
             onChangePeriod={setPeriod}
+            onChangeCustomRange={(start, end) => {
+              setCustomStartDate(start);
+              setCustomEndDate(end);
+            }}
             onChangeScope={setAccountScope}
             onDrillToCategory={drillToCategory}
             onDrillToAccount={drillToAccount}
@@ -873,7 +892,11 @@ export default function App() {
           <PerksPage
             institutions={institutions}
             refreshKey={refreshKey}
-            onDataLoaded={(dash) => setExpiringPerksCount(dash.expiring_soon_count)}
+            onDataLoaded={(dash) => {
+              if (dash.period_mode === 'ytd') {
+                setExpiringPerksCount(dash.expiring_soon_count);
+              }
+            }}
             onNotify={showToast}
           />
         )}

@@ -1,5 +1,5 @@
 export type AccountType = 'credit' | 'depository';
-export type PeriodKey = 'this_month' | 'last_month' | 'last_3_months' | 'ytd' | 'all';
+export type PeriodKey = 'this_month' | 'last_month' | 'last_3_months' | 'ytd' | 'all' | 'custom';
 export type SwipeDirection = 'right' | 'left' | 'down' | 'income';
 export type TransactionViewType = 'expenses' | 'income' | 'all';
 export type TransactionSortBy = 'date' | 'amount';
@@ -557,16 +557,31 @@ export interface CardPerkProfile {
   current_cycle_available: number;
   ytd_redeemed: number;
   annual_potential: number;
+  period_potential: number;
   net_value: number;
   fee_offset_percent: number | null;
   perks: CardPerk[];
 }
 
+export type PerkPeriodMode = 'ytd' | 'year' | 'custom';
+
+export interface PerksQueryParams {
+  year?: number;
+  start_date?: string;
+  end_date?: string;
+}
+
 export interface PerksDashboardResponse {
   as_of_date: string;
+  period_mode: PerkPeriodMode;
+  start_date: string;
+  end_date: string;
+  is_historical: boolean;
+  available_years: number[];
   total_annual_fees: number;
   total_ytd_redeemed: number;
   total_annual_potential: number;
+  total_period_potential: number;
   total_net_value: number;
   overall_fee_offset_percent: number | null;
   total_available_now: number;
