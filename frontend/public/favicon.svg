@@ -1,30 +1,58 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
   <defs>
-    <linearGradient id="sl-bg" x1="32" y1="0" x2="32" y2="64" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#252832" />
-      <stop offset="100%" stop-color="#0f1117" />
+    <linearGradient id="sl-bg" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f2f6fc" />
+      <stop offset="52%" stop-color="#e3ebf7" />
+      <stop offset="100%" stop-color="#d2deee" />
     </linearGradient>
-    <linearGradient id="sl-lpage" x1="11" y1="32" x2="32" y2="32" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#ffffff" />
-      <stop offset="82%" stop-color="#ffffff" />
-      <stop offset="100%" stop-color="#eceff4" />
+    <linearGradient id="sl-rim" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.95" />
+      <stop offset="50%" stop-color="#c3d2e6" stop-opacity="0.45" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.7" />
     </linearGradient>
-    <linearGradient id="sl-rpage" x1="32" y1="32" x2="53" y2="32" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#dfe5ee" />
-      <stop offset="22%" stop-color="#f2f5f9" />
-      <stop offset="100%" stop-color="#fafbfd" />
+    <linearGradient id="sl-cover" x1="32" y1="19" x2="32" y2="51" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#cfdbe9" stop-opacity="0.92" />
+      <stop offset="100%" stop-color="#9fb0c6" stop-opacity="0.92" />
     </linearGradient>
+    <linearGradient id="sl-lpage" x1="12" y1="16" x2="32" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.96" />
+      <stop offset="68%" stop-color="#eef4fc" stop-opacity="0.9" />
+      <stop offset="100%" stop-color="#dbe6f4" stop-opacity="0.92" />
+    </linearGradient>
+    <linearGradient id="sl-rpage" x1="52" y1="16" x2="32" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.94" />
+      <stop offset="72%" stop-color="#eaf1fa" stop-opacity="0.88" />
+      <stop offset="100%" stop-color="#d4e0ef" stop-opacity="0.92" />
+    </linearGradient>
+    <linearGradient id="sl-plus" x1="21.8" y1="22.4" x2="21.8" y2="29.8" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4ade80" />
+      <stop offset="100%" stop-color="#16a34a" />
+    </linearGradient>
+    <linearGradient id="sl-minus" x1="42.2" y1="24.5" x2="42.2" y2="27.8" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ff8570" />
+      <stop offset="100%" stop-color="#ef4444" />
+    </linearGradient>
+    <radialGradient id="sl-green-glow" cx="21.8" cy="26.1" r="7" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22c55e" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#22c55e" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="sl-red-glow" cx="42.2" cy="26.1" r="7" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f06452" stop-opacity="0.26" />
+      <stop offset="100%" stop-color="#f06452" stop-opacity="0" />
+    </radialGradient>
   </defs>
   <rect width="64" height="64" rx="15" fill="url(#sl-bg)" />
-  <rect x="0.75" y="0.75" width="62.5" height="62.5" rx="14.25" stroke="rgba(255,255,255,0.14)" stroke-width="1.5" />
-  <path d="M9.5 22.2C9.5 20.8 10.6 19.7 12 19.7H52C53.4 19.7 54.5 20.8 54.5 22.2V45.6C54.5 47.0 53.4 48.1 52 48.1C43.2 47.9 37.0 48.7 32 51.0C27.0 48.7 20.8 47.9 12 48.1C10.6 48.1 9.5 47.0 9.5 45.6V22.2Z" fill="#3c4352" />
-  <path d="M13.8 16.0C21.5 15.7 27.6 16.8 32 20.1V47.6C27.6 44.5 21.5 43.4 13.8 43.7C12.5 43.7 11.6 42.8 11.6 41.5V18.2C11.6 16.9 12.5 16.0 13.8 16.0Z" fill="url(#sl-lpage)" />
-  <path d="M50.2 16.0C42.5 15.7 36.4 16.8 32 20.1V47.6C36.4 44.5 42.5 43.4 50.2 43.7C51.5 43.7 52.4 42.8 52.4 41.5V18.2C52.4 16.9 51.5 16.0 50.2 16.0Z" fill="url(#sl-rpage)" />
-  <line x1="32" y1="20.1" x2="32" y2="47.6" stroke="rgba(15,23,42,0.16)" stroke-width="0.9" />
-  <path d="M21.8 22.8V29.4M18.5 26.1H25.1" stroke="#22c55e" stroke-width="2.2" stroke-linecap="round" />
-  <rect x="16.2" y="33.8" width="11.2" height="2.0" rx="1.0" fill="#cbd5e1" />
-  <rect x="16.2" y="37.8" width="7.8" height="2.0" rx="1.0" fill="#dde4ed" />
-  <path d="M38.9 26.1H45.5" stroke="#f06452" stroke-width="2.2" stroke-linecap="round" />
-  <rect x="36.6" y="33.8" width="11.2" height="2.0" rx="1.0" fill="#c1cbd8" />
-  <rect x="36.6" y="37.8" width="7.8" height="2.0" rx="1.0" fill="#d3dce7" />
+  <rect x="0.75" y="0.75" width="62.5" height="62.5" rx="14.25" stroke="url(#sl-rim)" stroke-width="1.5" />
+  <path d="M9.5 22.2C9.5 20.8 10.6 19.7 12 19.7H52C53.4 19.7 54.5 20.8 54.5 22.2V45.6C54.5 47.0 53.4 48.1 52 48.1C43.2 47.9 37.0 48.7 32 51.0C27.0 48.7 20.8 47.9 12 48.1C10.6 48.1 9.5 47.0 9.5 45.6V22.2Z" fill="url(#sl-cover)" stroke="#ffffff" stroke-opacity="0.78" stroke-width="0.9" />
+  <path d="M13.8 16.0C21.5 15.7 27.6 16.8 32 20.1V47.6C27.6 44.5 21.5 43.4 13.8 43.7C12.5 43.7 11.6 42.8 11.6 41.5V18.2C11.6 16.9 12.5 16.0 13.8 16.0Z" fill="url(#sl-lpage)" stroke="#ffffff" stroke-opacity="0.9" stroke-width="1.0" />
+  <path d="M50.2 16.0C42.5 15.7 36.4 16.8 32 20.1V47.6C36.4 44.5 42.5 43.4 50.2 43.7C51.5 43.7 52.4 42.8 52.4 41.5V18.2C52.4 16.9 51.5 16.0 50.2 16.0Z" fill="url(#sl-rpage)" stroke="#ffffff" stroke-opacity="0.9" stroke-width="1.0" />
+  <line x1="32" y1="20.1" x2="32" y2="47.6" stroke="#8da0b8" stroke-opacity="0.32" stroke-width="1.0" />
+  <circle cx="21.8" cy="26.1" r="7" fill="url(#sl-green-glow)" />
+  <circle cx="42.2" cy="26.1" r="7" fill="url(#sl-red-glow)" />
+  <path d="M21.8 22.8V29.4M18.5 26.1H25.1" stroke="url(#sl-plus)" stroke-width="2.5" stroke-linecap="round" />
+  <rect x="16.2" y="33.8" width="11.2" height="2.2" rx="1.1" fill="#b4c4d8" />
+  <rect x="16.2" y="38.0" width="7.8" height="2.2" rx="1.1" fill="#c3d1e2" />
+  <path d="M38.9 26.1H45.5" stroke="url(#sl-minus)" stroke-width="2.5" stroke-linecap="round" />
+  <rect x="36.6" y="33.8" width="11.2" height="2.2" rx="1.1" fill="#b4c4d8" />
+  <rect x="36.6" y="38.0" width="7.8" height="2.2" rx="1.1" fill="#c3d1e2" />
 </svg>
